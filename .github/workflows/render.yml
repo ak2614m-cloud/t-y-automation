@@ -1,0 +1,37 @@
+name: render
+on:
+  workflow_dispatch:
+    inputs:
+      source:  { description: "Facebook or Drive URL", required: true }
+      chat_id: { description: "Telegram chat id", required: true }
+      detect_on: { description: "piano | other | mix", default: "piano" }
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Install (CPU-only torch keeps it small)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+      - name: Fetch Drive file
+        env: { SRC: "${{ inputs.source }}" }
+        run: |
+          if [[ "$SRC" == *drive.google.com* ]]; then gdown --fuzzy "$SRC" -O in.audio; echo "SRC_PATH=in.audio" >> $GITHUB_ENV
+          else echo "SRC_PATH=$SRC" >> $GITHUB_ENV; fi
+      - name: Render
+        run: python render.py "$SRC_PATH" out.mp4 --detect-on "${{ inputs.detect_on }}"
+      - uses: actions/upload-artifact@v4
+        with: { name: video, path: out.mp4, retention-days: 3 }
+      - name: Notify n8n
+        if: always()
+        env:
+          HOOK: ${{ secrets.N8N_WEBHOOK }}
+          STATUS: ${{ job.status }}
+        run: |
+          curl -s -X POST "$HOOK" -H "Content-Type: application/json" \
+            -d "{\"status\":\"$STATUS\",\"run_id\":\"${{ github.run_id }}\",\"chat_id\":\"${{ inputs.chat_id }}\"}"
