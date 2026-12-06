@@ -1,0 +1,9 @@
+numpy
+scipy
+opencv-python-headless
+pillow
+matplotlib
+tqdm
+demucs
+yt-dlp
+gdown
