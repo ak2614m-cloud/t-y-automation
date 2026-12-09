@@ -7,7 +7,7 @@ ap=argparse.ArgumentParser()
 ap.add_argument("source"); ap.add_argument("output")
 ap.add_argument("--detect-on",default="piano",choices=["piano","other","mix"])
 ap.add_argument("--width",type=int,default=1080); ap.add_argument("--fps",type=int,default=60)
-ap.add_argument("--watermark",default="Akash Maurya"); ap.add_argument("--workdir",default="/tmp/work")
+ap.add_argument("--watermark",default="@gravitykeys"); ap.add_argument("--workdir",default="/tmp/work")
 A=ap.parse_args()
 WORK=A.workdir; os.makedirs(WORK,exist_ok=True)
 # ===== CELL 1: Settings + source (Facebook link or upload) =====
