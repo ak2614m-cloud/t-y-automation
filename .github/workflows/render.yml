@@ -21,8 +21,18 @@ jobs:
       - name: Fetch Drive file
         env: { SRC: "${{ inputs.source }}" }
         run: |
-          if [[ "$SRC" == *drive.google.com* ]]; then gdown --fuzzy "$SRC" -O in.audio; echo "SRC_PATH=in.audio" >> $GITHUB_ENV
-          else echo "SRC_PATH=$SRC" >> $GITHUB_ENV; fi
+          if [[ "$SRC" == *drive.google.com* ]]; then
+            ID=$(echo "$SRC" | sed -E 's#.*/d/([^/?]+).*#\1#; s#.*[?&]id=([^&]+).*#\1#')
+            echo "Drive file id: $ID"
+            gdown "$ID" -O in.audio
+            ls -la in.audio
+            if head -c 200 in.audio | grep -qi "<html"; then
+              echo "ERROR: Drive returned a web page, not the file (check sharing is 'anyone with the link')"; exit 1
+            fi
+            echo "SRC_PATH=in.audio" >> $GITHUB_ENV
+          else
+            echo "SRC_PATH=$SRC" >> $GITHUB_ENV
+          fi
       - name: Render
         run: python render.py "$SRC_PATH" out.mp4 --detect-on "${{ inputs.detect_on }}"
       - uses: actions/upload-artifact@v4
