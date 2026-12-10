@@ -133,6 +133,19 @@ def layer_dof(F, frame):
     """Lens blur that grows with the distance (up or down the screen) from the nearest ball."""
     bys = F.PJ(np.array([b for b, _ in F.BS]))[0][:, 1]
     w = np.clip((np.abs(np.arange(H)[:, None] - bys[None]).min(1)/H - 0.20)/0.35, 0, 1).astype(np.float32)[:, None, None]
-    bl = cv2.resize(cv2.GaussianBlur(cv2.resize(frame, (HW, HH), interpolation=cv2.INTER_AREA), (0, 0), DOF*S/2),
-                    (W, H), interpolation=cv2.INTER_LINEAR)
-    return (frame*(1 - w) + bl*w).astype(np.uint8)
+    w1 = w[:, 0, 0]
+    if not (w1 > 0).any(): return frame
+    sm = cv2.GaussianBlur(cv2.resize(frame, (HW, HH), interpolation=cv2.INTER_AREA), (0, 0), DOF*S/2)
+    out = frame.copy()
+    for y0, y1 in runs(w1 > 0):                         # rows near the ball stay sharp: upscale + blend only where blur shows
+        h0, h1 = max(0, y0//2 - 2), min(HH, (y1 + 1)//2 + 2)   # half-res rows feeding them, with margin -> same pixels as a full upscale
+        bl = cv2.resize(sm[h0:h1], (W, 2*(h1 - h0)), interpolation=cv2.INTER_LINEAR)[y0 - 2*h0:y1 - 2*h0]
+        ww = w[y0:y1]; full = ww[:, 0, 0] >= 1.0; part = ~full
+        out[y0:y1][full] = bl[full]
+        out[y0:y1][part] = (frame[y0:y1][part]*(1 - ww[part]) + bl[part]*ww[part]).astype(np.uint8)
+    return out
+
+assert W == 2*HW and H == 2*HH                         # the row-slab upscale above relies on an exact 2x
+
+def runs(m):                                            # [start, end) of each run of True
+    d = np.diff(np.r_[0, m.astype(np.int8), 0]); return list(zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]))

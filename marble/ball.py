@@ -27,6 +27,8 @@ SWIRL = np.array(SWIRL_COLS or [(226, 34, 40), (250, 128, 24), (252, 212, 40), (
 _brng = np.random.default_rng(7)
 BUB_V = _brng.normal(size=(9, 3)); BUB_V /= np.linalg.norm(BUB_V, axis=1, keepdims=True)
 BUB_C = np.cos(_brng.uniform(0.05, 0.13, 9))            # cosine of each bubble's angular radius
+SHEEN = np.exp(-((BXI + 0.30)/0.42)**2 - ((BYI - 0.42)/0.26)**2)*75          # swirl/rainbow: broad soft window reflection
+SW_K = ((0.45 + 0.75*bdiff)*(1 - 0.30*(1 - bzv)**3))[:, None]; SW_ADD = badd*1.3   # their light and shade (fixed: the light does not turn)
 SPR = np.zeros((bn, bn, 4), np.float32); SPR[..., 3] = balpha
 SPRf = SPR.reshape(-1, 4)
 c0 = np.array([bn/2 - 0.5, bn/2 - 0.5])
@@ -35,9 +37,6 @@ def draw_ball(frame, fi, B, C, f_, r_, u_, zB, Rb, squash):
     rp = FOCAL*BALL_R/zB
     bq, _ = proj(B[None], C, f_, r_, u_); bxs, bys = float(bq[0, 0]), float(bq[0, 1])
     q = NV @ (np.stack([r_, u_, -f_], 0) @ Rb)
-    s1 = np.sin(5.0*q[:, 0] + 2.2*np.sin(3.0*q[:, 1] + 1.3*q[:, 2]) + 1.0)
-    w_ = 0.5 + 0.5*s1; w_ = w_*w_*(3 - 2*w_)
-    vein = np.exp(-(np.sin(4.0*q[:, 2] + 2.0*np.sin(2.5*q[:, 0]))/0.14)**2)
     if BALL_STYLE == "glass":                                      # glossy glass marble with a twisted coloured ribbon inside
         ax = (np.stack([r_, u_, -f_], 0) @ Rb)[:, 1]; ln = float(np.hypot(ax[0], ax[1])); dx, dy = ax[0]/(ln + 1e-9), ax[1]/(ln + 1e-9)
         al, ac = BXI*dx + BYI*dy, BYI*dx - BXI*dy       # along / across the ribbon, which spins with the ball
@@ -67,14 +66,17 @@ def draw_ball(frame, fi, B, C, f_, r_, u_, zB, Rb, squash):
         for bv, bc in zip(BUB_V, BUB_C[:0] if RAINBOW else BUB_C):   # bubbles: lighter disc with a thin dark edge
             d = q @ bv
             col = col*(1 + 0.22*np.clip((d - bc)/0.004, 0, 1) - 0.45*np.exp(-((d - bc)/0.003)**2))[:, None]
-        sheen = np.exp(-((BXI + 0.30)/0.42)**2 - ((BYI - 0.42)/0.26)**2)*75      # broad soft window reflection
+        sheen = SHEEN
         if RAINBOW:                                     # window-pane reflection: bright rounded square split by a cross bar
             wx, wy = (BXI + 0.40)/0.22, (BYI - 0.36 - 0.35*(BXI + 0.40))/0.20
             pane = np.clip((1 - np.maximum(np.abs(wx), np.abs(wy)))/0.25, 0, 1)*np.clip(np.minimum(np.abs(wx), np.abs(wy))/0.10, 0.35, 1)
             sheen = sheen*0.6 + 150*pane
-        rgbv = col*((0.45 + 0.75*bdiff)*(1 - 0.30*(1 - bzv)**3))[:, None] + badd*1.3 + sheen[:, None]
+        rgbv = col*SW_K + SW_ADD + sheen[:, None]
         SPRf[ins, :3] = np.clip(rgbv, 0, 255)*bal
-    else:
+    else:                                               # marble: two body colours with a vein, turning with the ball
+        s1 = np.sin(5.0*q[:, 0] + 2.2*np.sin(3.0*q[:, 1] + 1.3*q[:, 2]) + 1.0)
+        w_ = 0.5 + 0.5*s1; w_ = w_*w_*(3 - 2*w_)
+        vein = np.exp(-(np.sin(4.0*q[:, 2] + 2.0*np.sin(2.5*q[:, 0]))/0.14)**2)
         rgbv = (MC1 + (MC2 - MC1)*w_[:, None] + MVEIN*vein[:, None]*0.45)*bdiff[:, None] + badd
         SPRf[ins, :3] = np.clip(rgbv, 0, 255)*bal
     A = np.eye(2)*(rp/BS); tsh = np.zeros(2)

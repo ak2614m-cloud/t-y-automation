@@ -3,6 +3,8 @@
 Usage: python render.py SOURCE out.mp4 [--detect-on piano|other|mix] [--width 1080] [--fps 60] [--watermark TEXT]
 SOURCE = local audio/video file, or a public video URL (Facebook etc., via yt-dlp)."""
 # Components live in marble/: settings (look tables), audio, planner, common, wall, blocks, ball, rails, props, fx.
+import os
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")    # one BLAS thread per process: the worker pool is the parallelism (set before numpy loads)
 from marble.common import *
 from marble.wall import *
 from marble.blocks import *
@@ -107,7 +109,7 @@ if A.stills:                        # preview mode: a few PNG frames, no video
         cv2.imwrite(f"{os.path.splitext(OUT)[0]}_{ts}.png", im[..., ::-1])
     sys.exit(0)
 
-N_WORKERS = os.cpu_count() or 2
+N_WORKERS = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 2)   # cores this job may use
 BATCH = 8*N_WORKERS                 # frames in flight at once (keeps RAM use small and bounded)
 cv2.setNumThreads(0)
 if not hasattr(os, "fork"): sys.exit("ERROR: the full render needs Linux/macOS (fork); use --stills to preview here")

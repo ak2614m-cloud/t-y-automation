@@ -99,9 +99,10 @@ def layer_watermark(F, frame, shade):
         Mh = cv2.getPerspectiveTransform(TEX_SRC, (q - [x0, y0]).astype(np.float32))
         wp = cv2.warpPerspective(WM, Mh, (x1 - x0, y1 - y0), flags=cv2.INTER_LINEAR,
                                  borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-        roi = frame[y0:y1, x0:x1].astype(np.float32)
-        sf = shade[y0:y1, x0:x1, None].astype(np.float32)/255.0
-        frame[y0:y1, x0:x1] = np.clip(roi*(1 - wp[..., 3:4]) + wp[..., :3]*sf, 0, 255).astype(np.uint8)
+        r, c = np.nonzero(wp[..., 3] > 0)              # only where the text/logo covers (texture is premultiplied: 0 elsewhere)
+        roi = frame[y0:y1, x0:x1]; a = wp[r, c, 3:4]
+        sf = shade[y0 + r, x0 + c, None].astype(np.float32)/255.0
+        roi[r, c] = np.clip(roi[r, c].astype(np.float32)*(1 - a) + wp[r, c, :3]*sf, 0, 255).astype(np.uint8)
 
 def layer_badge(F, frame):
     """Section number in the top-left corner for the first seconds of each instrument section."""

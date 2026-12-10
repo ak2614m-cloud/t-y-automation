@@ -183,7 +183,7 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None):
 
     def near_lead(z):                                   # the first ball's blocks, rails and path around this height
         if lead is None: return [], []
-        o = [ob for ob, lo, hi in lead['obs'] if lo < z + 2.5 and hi > z - 5.0]
+        o = [lead['obs'][j][0] for j in np.nonzero((lead['lo'] < z + 2.5) & (lead['hi'] > z - 5.0))[0]]
         m = (lead['p'][:, 2] < z + 1.5) & (lead['p'][:, 2] > z - 4.0)
         return o, ([lead['p'][m]] if m.any() else [])
 
@@ -327,6 +327,7 @@ else:                                                   # the busier hand plans 
     tl = np.arange(segA[0]['t0'], TA[-1], 1/120); pl, _ = eval_path(tl, segA)   # only where the path exists (np.interp holds the ends)
     lead = dict(t=tl, p=pl, obs=[(pk, pk['c'][2] - 0.5, pk['c'][2] + 0.5) for pk in plA]
                               + [(r, r['pts'][:, 2].min() - 0.3, r['pts'][:, 2].max() + 0.3) for r in rlA])
+    lead['lo'] = np.array([lo for _, lo, _ in lead['obs']]); lead['hi'] = np.array([hi for _, _, hi in lead['obs']])
     hitsB = make_hits(vs[1]); TB = [h[0] for h in hitsB]
     segB, plB, rlB, ncB = plan_path(hitsB, block_styles(TB, " (ball 2)"), side2*OFF, 0.5, lead, ZL)
     planks, rails, n_clip = plA + plB, rlA + rlB, ncA + ncB

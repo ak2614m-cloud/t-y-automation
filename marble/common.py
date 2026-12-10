@@ -76,20 +76,32 @@ for _i, _p in enumerate(planks):                           # block families with
 def f3(*v): return np.array(v, np.float32)
 def tup(c): return tuple(float(v) for v in c)
 
+_GRAD = {}
+def grad_parts(rh, rw):
+    """Per box size: 1 - blend, blend and the gloss band shape (they depend only on the size, so they are cached)."""
+    g = _GRAD.get((rh, rw))
+    if g is None:
+        if len(_GRAD) > 50000: _GRAD.clear()
+        ty = np.linspace(0.0, 1.0, rh, dtype=np.float32)[:, None]
+        tx = np.linspace(0.0, 1.0, rw, dtype=np.float32)[None, :]
+        blend = np.clip(ty*0.60 + tx*0.40, 0.0, 1.0)[..., None]
+        g = _GRAD[(rh, rw)] = (1.0 - blend, blend, np.exp(-((ty - 0.18)**2)/(2.0*0.12**2))*(1.0 - 0.3*tx))
+    return g
+
 def grad_face(frame, pts, c1, c2, edge, gloss):
     """V5 draw_gradient_3d_face: diagonal c1->c2 blend + gloss band, clipped to the face polygon."""
-    x0 = max(0, int(np.floor(pts[:, 0].min())) - 1); x1 = min(W - 1, int(np.ceil(pts[:, 0].max())) + 1)
-    y0 = max(0, int(np.floor(pts[:, 1].min())) - 1); y1 = min(H - 1, int(np.ceil(pts[:, 1].max())) + 1)
+    lo = pts.min(0); hi = pts.max(0)
+    x0 = max(0, int(np.floor(lo[0])) - 1); x1 = min(W - 1, int(np.ceil(hi[0])) + 1)
+    y0 = max(0, int(np.floor(lo[1])) - 1); y1 = min(H - 1, int(np.ceil(hi[1])) + 1)
     if x1 <= x0 or y1 <= y0: return
     rw, rh = x1 - x0 + 1, y1 - y0 + 1
     mask = np.zeros((rh, rw), np.uint8)
-    cv2.fillConvexPoly(mask, fx(pts - [x0, y0]), 255, AA, SHIFT)
+    cv2.fillConvexPoly(mask, np.round((pts - (x0, y0))*SUB).astype(np.int32), 255, AA, SHIFT)
     if not mask.any(): return
-    ty = np.linspace(0.0, 1.0, rh, dtype=np.float32)[:, None]
-    tx = np.linspace(0.0, 1.0, rw, dtype=np.float32)[None, :]
-    blend = np.clip(ty*0.60 + tx*0.40, 0.0, 1.0)[..., None]
-    sheen = (np.exp(-((ty - 0.18)**2)/(2.0*0.12**2))*(1.0 - 0.3*tx)*gloss*255.0)[..., None]
-    grad = np.clip(c1*(1.0 - blend) + c2*blend + sheen, 0, 255)
+    nb, blend, gl = grad_parts(rh, rw)
+    grad = c1*nb + c2*blend
+    if gloss: grad = grad + (gl*gloss*255.0)[..., None]                 # gloss 0 adds exactly 0
+    grad = np.minimum(np.maximum(grad, 0), 255)
     a = mask.astype(np.float32)[..., None]/255.0
     roi = frame[y0:y1+1, x0:x1+1]
     roi[:] = (grad*a + roi*(1.0 - a)).astype(np.uint8)
