@@ -1,0 +1,102 @@
+"""Shared drawing basics: projection, static block geometry, glow colours, gradient face fill, light direction."""
+from .planner import *
+
+# ===== CELL 5: Render (OpenCV, all CPU cores) + original audio -> final Instagram video =====
+# V5 look: blackish studio wall with a spotlight gradient that follows the ball, coloured light
+# spill from hit planks, gradient planks (gunmetal until hit) and a small dust burst on every hit.
+import cv2, numpy as np, subprocess, time, os, matplotlib
+import multiprocessing as mp
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
+try:
+    from tqdm.auto import tqdm
+except ImportError:
+    class tqdm:
+        def __init__(s,*a,**k): pass
+        def __enter__(s): return s
+        def __exit__(s,*a): pass
+        def update(s,n=1): pass
+
+OUT  = os.path.abspath(A.output)
+S    = W/1080.0
+BGc  = np.array([206, 210, 224], np.float32)        # only used for the marble's rim reflection now
+TILE_W, TILE_H = TILE[0], TILE[1]
+TILE_LIFT = 8                                       # how much lighter the tile lines are than the wall
+PPX, PPY = W/2.0, 0.45*H
+SUNv = np.array(SUN); SUNv /= np.linalg.norm(SUNv)
+SHIFT, SUB, AA = 4, 16, cv2.LINE_AA
+HW, HH, QW, QH = W//2, H//2, W//4, H//4
+TH2  = max(1, int(round(2*S)))
+
+def fx(p, s=1.0): return np.round(np.asarray(p, np.float64)*s*SUB).astype(np.int32)
+def to_wall(X): return X + ((WALL_Y - X[..., 1])/SUNv[1])[..., None]*SUNv
+def cam_axes(f, rl):
+    r = np.cross(f, [0.0, 0.0, 1.0]); r = r/np.linalg.norm(r)
+    u = np.cross(r, f); c, s = np.cos(rl), np.sin(rl)
+    return c*r + s*u, -s*r + c*u
+def proj(X, C, f, r, u):
+    d = X - C; z = d @ f; zs = np.maximum(z, 1e-3)
+    return np.stack([PPX + FOCAL*(d @ r)/zs, PPY - FOCAL*(d @ u)/zs], -1), z
+def onscreen(q, m=60):
+    return q[:, 0].max() > -m and q[:, 0].min() < W + m and q[:, 1].max() > -m and q[:, 1].min() < H + m
+
+# ---------- static plank geometry ----------
+SIGNS = np.array([[sx, sy, sz] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)], np.float64)
+FACES = np.array([(4, 5, 7, 6), (0, 1, 3, 2), (2, 3, 7, 6), (0, 1, 5, 4), (1, 3, 7, 5), (0, 2, 6, 4)])
+FACE_IDX = [np.array(f) for f in FACES]
+TOP = 4
+pc = np.array([p["c"] for p in planks]); pa = np.array([p["a"] for p in planks])
+pb = np.array([p["b"] for p in planks]); pn = np.array([p["n"] for p in planks])
+half = np.array([p["half"] for p in planks])
+Rm = np.stack([pa, pb, pn], axis=2)
+corners = pc[:, None, :] + np.einsum('nij,nkj->nki', Rm, SIGNS[None]*half[:, None, :])
+fnorm = np.stack([pa, -pa, pb, -pb, pn, -pn], axis=1)
+fcent = corners[:, FACES, :].mean(axis=2)
+anch = np.array([p["anchors"] for p in planks]); feet = anch.copy(); feet[..., 1] = WALL_Y
+anch_w, corn_w = to_wall(anch), to_wall(corners)
+hit_t = np.array([p["t"] for p in planks]); aud = np.array([p["audible"] for p in planks])
+pz = pc[:, 2]
+spill_w = pc.copy(); spill_w[:, 1] = WALL_Y          # point on the wall behind each plank
+NP_ = len(planks)
+
+# ---------- V5 gradient palette (converted BGR -> RGB): (gradient start, gradient end, glow) ----------
+GRAD_PALETTE = np.array([
+    [(255, 195,  35), (225, 135,  25), (255, 210,  50)],   # polished gold -> amber
+    [( 45, 205, 255), ( 50, 105, 230), ( 70, 215, 255)],   # electric cyan -> sapphire
+    [(255, 200,  40), (235, 125,  35), (255, 215,  55)],   # warm gold -> bronze
+    [(245,  75, 195), (205,  45, 135), (255,  90, 210)],   # luminous violet -> magenta
+    [(255, 210,  45), (230, 145,  30), (255, 220,  60)],   # sunburst gold -> topaz
+    [(110, 230,  95), ( 45, 180, 155), (130, 245, 115)],   # mint emerald -> teal
+], np.float32)
+pal_i = np.arange(NP_) % len(GRAD_PALETTE)                 # same cycling order as V5
+GC1, GC2, GGL = GRAD_PALETTE[pal_i, 0], GRAD_PALETTE[pal_i, 1], GRAD_PALETTE[pal_i, 2]
+for _i, _p in enumerate(planks):                           # block families with their own colours override the glow
+    _cols = GLOW_COLS or BLOCKS[_p["style"]].get("cols")
+    if _cols: GGL[_i] = _cols[_i % len(_cols)]
+
+def f3(*v): return np.array(v, np.float32)
+def tup(c): return tuple(float(v) for v in c)
+
+def grad_face(frame, pts, c1, c2, edge, gloss):
+    """V5 draw_gradient_3d_face: diagonal c1->c2 blend + gloss band, clipped to the face polygon."""
+    x0 = max(0, int(np.floor(pts[:, 0].min())) - 1); x1 = min(W - 1, int(np.ceil(pts[:, 0].max())) + 1)
+    y0 = max(0, int(np.floor(pts[:, 1].min())) - 1); y1 = min(H - 1, int(np.ceil(pts[:, 1].max())) + 1)
+    if x1 <= x0 or y1 <= y0: return
+    rw, rh = x1 - x0 + 1, y1 - y0 + 1
+    mask = np.zeros((rh, rw), np.uint8)
+    cv2.fillConvexPoly(mask, fx(pts - [x0, y0]), 255, AA, SHIFT)
+    if not mask.any(): return
+    ty = np.linspace(0.0, 1.0, rh, dtype=np.float32)[:, None]
+    tx = np.linspace(0.0, 1.0, rw, dtype=np.float32)[None, :]
+    blend = np.clip(ty*0.60 + tx*0.40, 0.0, 1.0)[..., None]
+    sheen = (np.exp(-((ty - 0.18)**2)/(2.0*0.12**2))*(1.0 - 0.3*tx)*gloss*255.0)[..., None]
+    grad = np.clip(c1*(1.0 - blend) + c2*blend + sheen, 0, 255)
+    a = mask.astype(np.float32)[..., None]/255.0
+    roi = frame[y0:y1+1, x0:x1+1]
+    roi[:] = (grad*a + roi*(1.0 - a)).astype(np.uint8)
+    if edge is not None: cv2.polylines(frame, [fx(pts)], True, edge, 1, AA, SHIFT)
+
+perp1 = np.cross(SUNv, [0, 0, 1.0]); perp1 /= np.linalg.norm(perp1); perp2 = np.cross(SUNv, perp1)
+ang = np.linspace(0, 2*np.pi, 24, endpoint=False)
+RING = np.cos(ang)[:, None]*perp1 + np.sin(ang)[:, None]*perp2
+
+LIGHT = -SUNv

@@ -1,0 +1,138 @@
+"""Effects: impact dust, glow bloom around lit blocks, and the shadow layer."""
+from .common import *
+from .wall import SH_LUT
+from .blocks import *
+from .rails import RL
+from .props import PROP_L
+
+# ---------- V5 impact dust (closed-form per frame, so it is identical at any FPS) ----------
+DU        = BALL_R/35.0                 # V5 world unit -> metres (V5 ball radius was 35)
+N_DUST    = 14
+DUST_LIFE = 1.0/(0.036*60.0)            # V5 faded 0.036 per frame at 60 fps -> ~0.46 s
+DUST_G    = np.array([0.0, 0.0, -480.0*DU])
+DUST_COL  = np.minimum(255.0, GGL + 70.0)               # V5: glow colour brightened by 70
+drng = np.random.default_rng(2026)
+hit_pos = np.array([p['bp'] for p in planks])          # ball centre at each hit
+contact = hit_pos - pn*BALL_R                           # point where the ball touches the plank
+d_ang = drng.uniform(0.0, 2*np.pi, (NP_, N_DUST))
+d_spd = drng.uniform(90.0, 240.0, (NP_, N_DUST))*DU
+DUST_V = np.stack([np.cos(d_ang)*d_spd,
+                   drng.uniform(-60.0, 60.0, (NP_, N_DUST))*DU,
+                   np.abs(np.sin(d_ang))*d_spd + 80.0*DU], axis=-1)
+d_spread = np.minimum(45.0*DU, 0.6*half[:, 0])[:, None, None]
+DUST_P0 = (contact[:, None, :] + pa[:, None, :]*drng.uniform(-1.0, 1.0, (NP_, N_DUST, 1))*d_spread
+           + pn[:, None, :]*6.0*DU)
+
+def dust_dot(frame, x, y, rad, col, alpha):
+    r = int(np.ceil(rad)) + 2
+    x0, y0 = int(np.floor(x)) - r, int(np.floor(y)) - r
+    n = 2*r + 1
+    if x0 < 0 or y0 < 0 or x0 + n > W or y0 + n > H: return
+    msk = np.zeros((n, n), np.uint8)
+    cv2.circle(msk, (int(round((x - x0)*SUB)), int(round((y - y0)*SUB))), max(1, int(round(rad*SUB))), 255, -1, AA, SHIFT)
+    a = msk.astype(np.float32)[..., None]*(alpha/255.0)
+    roi = frame[y0:y0+n, x0:x0+n]
+    roi[:] = (roi*(1.0 - a) + col*a).astype(np.uint8)
+
+def layer_dust(F, frame):
+    """Sparkle burst on every hit."""
+    for k in F.dust_k:
+        gi = F.sel[k]; d = float(F.since[k]); life = 1.0 - d/DUST_LIFE
+        q, zq = F.PJ(DUST_P0[gi] + DUST_V[gi]*d + 0.5*DUST_G*d*d)
+        for j in range(N_DUST):
+            if zq[j] < 0.3: continue
+            rad = max(1.0*S, FOCAL*BALL_R*(4.0/35.0)/zq[j]*life)
+            dust_dot(frame, float(q[j, 0]), float(q[j, 1]), rad, DUST_COL[gi], life)
+
+def layer_bloom(F, frame):
+    """Glow halo around lit blocks, tinted with each block's glow colour."""
+    for k in F.order:
+        if F.gl[k] <= 0: continue
+        gi = F.sel[k]
+        poly = F.PC[k][FACE_IDX[TOP]] if MESH[gi] is None else F.PJ(MESH[gi]["top"])[0]
+        padp = int(BLOOM[2]*S)
+        x0, x1 = max(0, int(poly[:, 0].min()) - padp), min(W, int(poly[:, 0].max()) + padp)
+        y0, y1 = max(0, int(poly[:, 1].min()) - padp), min(H, int(poly[:, 1].max()) + padp)
+        if x1 - x0 < 8 or y1 - y0 < 8: continue
+        bl = np.zeros(((y1 - y0 + 3)//4, (x1 - x0 + 3)//4, 3), np.uint8)
+        cv2.fillConvexPoly(bl, fx(poly - [x0, y0], 0.25), tup(GGL[gi]*0.55*F.gl[k]), AA, SHIFT)
+        bl = cv2.convertScaleAbs(cv2.GaussianBlur(bl, (0, 0), BLOOM[0]*S), alpha=BLOOM[1])
+        bl = cv2.resize(bl, (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR)
+        frame[y0:y1, x0:x1] = cv2.add(frame[y0:y1, x0:x1], bl)
+
+def layer_shadows(F):
+    """Soft + contact shadow of everything, as a multiplier image (255 = fully lit)."""
+    PJ, sel = F.PJ, F.sel
+    soft = np.zeros((QH, QW), np.uint8); sharp = np.zeros((HH, HW), np.uint8)
+    if len(sel):
+        SW, _ = PJ(corn_w[sel])
+        lo, hi = SW.min(axis=1), SW.max(axis=1)
+        okw = (hi[:, 0] > -300) & (lo[:, 0] < W + 300) & (hi[:, 1] > -300) & (lo[:, 1] < H + 300)
+        for k in np.where(okw)[0]:
+            m = MESH[sel[k]]
+            hull = cv2.convexHull((SW[k] if m is None else PJ(m["wall"])[0]).astype(np.float32)).reshape(-1, 2)
+            cv2.fillConvexPoly(soft, fx(hull, 0.25), 255, AA, SHIFT)
+            cv2.fillConvexPoly(sharp, fx(hull, 0.5), 255, AA, SHIFT)
+        AW, _ = PJ(anch_w[sel]); FW, _ = PJ(feet[sel])
+        rs = np.stack([AW, FW], axis=2).reshape(-1, 2, 2)
+        if ARMS: rs = PJ(ARM_W[sel])[0]
+        cv2.polylines(soft, list(fx(rs, 0.25)), False, 255, 1, AA, SHIFT)
+        cv2.polylines(sharp, list(fx(rs, 0.5)), False, 200, TH2, AA, SHIFT)
+    for k in F.rsel:
+        R_ = RL[k]
+        fw, _ = PJ(R_["fr_w"]); bw, _ = PJ(R_["bk_w"])
+        if not onscreen(np.vstack([fw, bw]), 200): continue
+        for arr in (fw, bw):
+            cv2.polylines(soft, [fx(arr, 0.25)], False, 255, 2, AA, SHIFT)
+            cv2.polylines(sharp, [fx(arr, 0.5)], False, 255, TH2 + 1, AA, SHIFT)
+        aw, _ = PJ(R_["an_w"]); ftw, _ = PJ(R_["ft"])
+        cv2.polylines(soft, list(fx(np.stack([aw, ftw], 1), 0.25)), False, 255, 1, AA, SHIFT)
+    for p in PROP_L:
+        if abs(p["c"][2] - F.B[2]) > 7: continue
+        hull = cv2.convexHull(PJ(p["wall"])[0].astype(np.float32)).reshape(-1, 2)
+        cv2.fillConvexPoly(soft, fx(hull, 0.25), 255, AA, SHIFT); cv2.fillConvexPoly(sharp, fx(hull, 0.5), 255, AA, SHIFT)
+    for B, _ in F.BS:
+        BW, _ = PJ(to_wall(B + BALL_R*RING))
+        bh = cv2.convexHull(BW.astype(np.float32)).reshape(-1, 2)
+        cv2.fillConvexPoly(soft, fx(bh, 0.25), 255, AA, SHIFT); cv2.fillConvexPoly(sharp, fx(bh, 0.5), 255, AA, SHIFT)
+    soft = cv2.resize(cv2.GaussianBlur(soft, (0, 0), 3.5*S*SHADOW_SOFT), (HW, HH), interpolation=cv2.INTER_LINEAR)
+    m = cv2.addWeighted(soft, 0.50, cv2.GaussianBlur(sharp, (0, 0), 1.5*S*max(1.0, SHADOW_SOFT/3.0)), 0.30, 0)
+    m = cv2.resize(m, (W, H), interpolation=cv2.INTER_LINEAR)
+    return cv2.LUT(m, SH_LUT)
+
+# ---------- trail: blue smoke and sparkles along the ball's last second, plus a halo around the ball ----------
+TR_N = int(1.2*FPS)
+TR_J = np.random.default_rng(5).uniform(-1, 1, (N_FRAMES, 3))      # fixed sparkle offsets, so they stay put in the world
+TRAIL_COL = np.array([70.0, 150.0, 255.0])
+
+def layer_trail(F, frame):
+    for (path, _, _), (_, zB) in zip(BALLS, F.BS): trail_one(F, frame, path, zB)
+
+def trail_one(F, frame, ball, zB):
+    js = np.arange(0, min(TR_N, F.fi + 1), 2); idx = F.fi - js; age = js/TR_N
+    q, _ = F.PJ(ball[idx]); padp = int(90*S)
+    x0, x1 = max(0, int(q[:, 0].min()) - padp), min(W, int(q[:, 0].max()) + padp)
+    y0, y1 = max(0, int(q[:, 1].min()) - padp), min(H, int(q[:, 1].max()) + padp)
+    if x1 - x0 < 8 or y1 - y0 < 8: return
+    rp = FOCAL*BALL_R/zB
+    sm = np.zeros(((y1 - y0 + 3)//4, (x1 - x0 + 3)//4, 3), np.uint8)
+    for (x, y), a in zip(q[::-1], age[::-1]):                      # oldest first, so the newest puff ends up on top
+        cv2.circle(sm, (int((x - x0)/4), int((y - y0)/4)), max(1, int(rp*(1.5 - 0.7*a)/4)),
+                   tup(TRAIL_COL*(1.0 if a == 0 else 0.70*(1 - a)**1.3)), -1, AA)
+    ov = cv2.resize(cv2.GaussianBlur(sm, (0, 0), 3.5*S), (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR)
+    keep = idx % 2 == 0
+    sp, _ = F.PJ(ball[idx[keep]] + TR_J[idx[keep]]*np.array([0.20, 0.0, 0.20]))
+    for (x, y), a, j in zip(sp, age[keep], TR_J[idx[keep], 1]):   # four-point sparkles that shrink as they age
+        r = (4.0 + 7.0*abs(j))*S*(1 - 0.7*a); c = tup(np.array([205.0, 228.0, 255.0])*(1 - a)); xi, yi = x - x0, y - y0
+        cv2.line(ov, (int(xi - r), int(yi)), (int(xi + r), int(yi)), c, TH2, AA)
+        cv2.line(ov, (int(xi), int(yi - r)), (int(xi), int(yi + r)), c, TH2, AA)
+        cv2.circle(ov, (int(xi), int(yi)), max(1, int(r*0.3)), c, -1, AA)
+    frame[y0:y1, x0:x1] = cv2.add(frame[y0:y1, x0:x1], ov)
+
+def layer_dof(F, frame):
+    """Lens blur that grows with the distance (up or down the screen) from the nearest ball."""
+    bys = F.PJ(np.array([b for b, _ in F.BS]))[0][:, 1]
+    w = np.clip((np.abs(np.arange(H)[:, None] - bys[None]).min(1)/H - 0.20)/0.35, 0, 1).astype(np.float32)[:, None, None]
+    bl = cv2.resize(cv2.GaussianBlur(cv2.resize(frame, (HW, HH), interpolation=cv2.INTER_AREA), (0, 0), DOF*S/2),
+                    (W, H), interpolation=cv2.INTER_LINEAR)
+    return (frame*(1 - w) + bl*w).astype(np.uint8)

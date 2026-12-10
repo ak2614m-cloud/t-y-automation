@@ -1,0 +1,172 @@
+"""Blocks: the classic plank plus every family in BLOCKS (shape, details, what lights up), and their wall pins."""
+from .common import *
+
+EDGE_UNLIT = (118.0, 104.0, 95.0)
+# style = (colour 1, colour 2, edge colour, gloss strength) for top, front, side, underside
+UNLIT_STYLE = (
+    (f3(110, 96, 88), f3(68, 58, 52), (186.0, 168.0, 155.0), 0.28),
+    (f3( 82, 70, 64), f3(46, 38, 34), EDGE_UNLIT, 0.20),
+    (f3( 94, 82, 74), f3(52, 44, 40), EDGE_UNLIT, 0.12),
+    (f3( 56, 48, 44), f3(36, 30, 28), EDGE_UNLIT, 0.00),
+)
+FKIND = (2, 2, 2, 1, 0, 3)          # box face index -> style index (ends, ends, back, front, top, underside)
+
+def plank_style(gi, is_lit, fl):
+    """V5 block colouring: gunmetal before the hit, glowing gradient (+flash) after it."""
+    if not is_lit:
+        return UNLIT_STYLE
+    c1, c2 = GC1[gi], GC2[gi]
+    eb = tup(np.minimum(255, c1 + 95))
+    return (
+        (np.minimum(255, c1 + 65 + 65*fl),   np.minimum(255, c2 + 35 + 45*fl),   (255.0, 255.0, 255.0), 0.38 + 0.24*fl),
+        (np.minimum(255, c1*0.95 + 35*fl),   np.minimum(255, c2*0.72 + 20*fl),   eb, 0.26 + 0.16*fl),
+        (np.minimum(255, c2*0.88 + 25*fl),   c2*0.62,                            eb, 0.12),
+        (c2*0.50,                            c2*0.36,                            eb, 0.00),
+    )
+
+# ===== BLOCK FAMILIES: 3D shape + details of every non-classic block (see BLOCKS at the top) =====
+def outline(shape, hL, hD):
+    """Top-face outline, counter-clockwise, in units of the half length / half depth."""
+    if shape == "disc": return np.stack([np.cos(ang), np.sin(ang)], 1)
+    if shape == "hex":
+        k = min(0.45, hD/hL); return np.array([(-1, 0), (-1+k, -1), (1-k, -1), (1, 0), (1-k, 1), (-1+k, 1)])
+    if shape == "chamfer":
+        k = 0.3*hD/hL
+        return np.array([(-1, -0.7), (-1+k, -1), (1-k, -1), (1, -0.7), (1, 0.7), (1-k, 1), (-1+k, 1), (-1, 0.7)])
+    return np.array([(-1.0, -1), (1, -1), (1, 1), (-1, 1)])
+
+def top_pts(gi, uv):                                    # points on a block's top face, from outline units
+    uv = np.asarray(uv, np.float64)
+    return (pc[gi] + uv[:, :1]*half[gi, 0]*pa[gi] + uv[:, 1:]*half[gi, 1]*pb[gi] + pn[gi]*(half[gi, 2] + 0.001))
+
+MESH = []                                               # None = classic box, drawn by the original plank code
+for _i, _p in enumerate(planks):
+    _st = BLOCKS[_p["style"]]
+    if _st["shape"] is None: MESH.append(None); continue
+    _uv = outline(_st["shape"], half[_i, 0], half[_i, 1])
+    _ring = pc[_i] + _uv[:, :1]*half[_i, 0]*pa[_i] + _uv[:, 1:]*half[_i, 1]*pb[_i]
+    _top, _bot = _ring + pn[_i]*half[_i, 2], _ring - pn[_i]*half[_i, 2]
+    _sn = np.cross(np.roll(_top, -1, 0) - _top, pn[_i]); _sn /= np.linalg.norm(_sn, axis=1, keepdims=True)
+    MESH.append(dict(st=_st, uv=_uv, top=_top, bot=_bot, sn=_sn,
+                     sc=(_top + np.roll(_top, -1, 0) + _bot + np.roll(_bot, -1, 0))/4,
+                     wall=to_wall(np.vstack([_top, _bot]))))
+
+def top_visible(F, gi): return (F.C - pc[gi]) @ pn[gi] > 0
+
+def det_grille(frame, F, gi, lit, hot, glow):           # row of holes along the front edge
+    if (F.C - pc[gi]) @ pb[gi] >= 0: return             # front edge faces away from the camera
+    u = np.linspace(-0.7, 0.7, 14)[:, None]
+    q, z = F.PJ(pc[gi] + u*half[gi, 0]*pa[gi] - pb[gi]*(half[gi, 1] + 0.002))
+    r = max(SUB//2, int(FOCAL*0.006/max(float(z.mean()), 0.5)*SUB))
+    for x, y in fx(q): cv2.circle(frame, (int(x), int(y)), r, (26, 26, 32), -1, AA, SHIFT)
+
+def det_panel(frame, F, gi, lit, hot, glow):            # inset light panel + speaker cone on the top
+    if not top_visible(F, gi): return
+    R = 0.72*half[gi, 1]; ru = R/half[gi, 0]
+    uc = 1.0 - 1.35*ru; ue = uc - 1.25*ru
+    q, _ = F.PJ(top_pts(gi, [(-0.80, -0.55), (ue, -0.55), (ue, 0.55), (-0.80, 0.55)]))
+    if lit: grad_face(frame, q, hot, glow, (255.0, 255.0, 255.0), 0.30)
+    else:   grad_face(frame, q, f3(176, 178, 186), f3(120, 122, 132), (196.0, 198.0, 206.0), 0.25)
+    ctr = top_pts(gi, [(uc, 0.0)])[0]
+    for k, col in ((1.0, (34, 34, 40)), (0.74, (78, 80, 90)), (0.44, (24, 24, 30))):
+        ring = ctr + R*k*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi])
+        cv2.fillConvexPoly(frame, fx(F.PJ(ring)[0]), col, AA, SHIFT)
+
+def det_dots(frame, F, gi, lit, hot, glow):             # the two mounting holes of a xylophone bar
+    if not top_visible(F, gi): return
+    R = 0.28*half[gi, 1]
+    for u in (-0.72, 0.72):
+        ring = top_pts(gi, [(u, 0.0)])[0] + R*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi])
+        cv2.fillConvexPoly(frame, fx(F.PJ(ring)[0]), (30, 26, 24), AA, SHIFT)
+
+def disc(frame, F, ctr, e1, e2, R, col):                # filled circle lying in the plane of e1, e2
+    ring = ctr + R*(np.cos(ang)[:, None]*e1 + np.sin(ang)[:, None]*e2)
+    cv2.fillConvexPoly(frame, fx(F.PJ(ring)[0]), col, AA, SHIFT)
+
+CONE = ((0.76, (18, 18, 22)), (0.66, (58, 58, 66)), (0.50, (26, 26, 30)), (0.34, (66, 66, 74)), (0.15, (126, 128, 136)))
+def det_speaker(frame, F, gi, lit, hot, glow):          # speaker cone on the top (or underside) and front face; neon ring when hit
+    ctr = top_pts(gi, [(0.0, 0.0)])[0] if top_visible(F, gi) else pc[gi] - pn[gi]*(half[gi, 2] + 0.002)
+    faces = [(ctr, pa[gi], pb[gi], 0.78*min(half[gi, 0], half[gi, 1]), hot)]
+    if (F.C - pc[gi]) @ pb[gi] < 0:                     # front face is visible
+        faces.insert(0, (pc[gi] - pb[gi]*(half[gi, 1] + 0.002), pa[gi], pn[gi],
+                         0.78*min(half[gi, 0], half[gi, 2]), GGL[(gi + 2) % NP_]))
+    for ctr, e1, e2, R, col in faces:
+        disc(frame, F, ctr, e1, e2, R, tup(col) if lit else (62, 62, 70))
+        for k, c in CONE: disc(frame, F, ctr, e1, e2, R*k, c)
+
+def det_keys(frame, F, gi, lit, hot, glow):             # one octave on the top: 7 white keys and 5 black keys at the back
+    if not top_visible(F, gi): return
+    w = 2.0/7
+    for i in range(1, 7):                               # gaps between the white keys
+        u = -1 + i*w
+        cv2.fillConvexPoly(frame, fx(F.PJ(top_pts(gi, [(u - 0.012, -0.96), (u + 0.012, -0.96), (u + 0.012, 0.96), (u - 0.012, 0.96)]))[0]),
+                           (70, 70, 80), AA, SHIFT)
+    for i in (1, 2, 4, 5, 6):                           # black keys sit over the gaps, C# D# . F# G# A#
+        u = -1 + i*w; h = 0.30*w
+        cv2.fillConvexPoly(frame, fx(F.PJ(top_pts(gi, [(u - h, -0.05), (u + h, -0.05), (u + h, 0.96), (u - h, 0.96)]))[0]),
+                           (22, 22, 28), AA, SHIFT)
+
+DETAILS = dict(grille=det_grille, panel=det_panel, dots=det_dots, speaker=det_speaker, keys=det_keys)
+
+def draw_block(frame, F, gi, lit, fl):
+    """One block of a BLOCKS family: shaded sides, top face, then whatever lights up when it is hit."""
+    m = MESH[gi]; st = m["st"]; K = len(m["top"])
+    q, _ = F.PJ(np.vstack([m["top"], m["bot"]])); qt, qb = q[:K], q[K:]
+    bd = st["bodies"][gi % len(st["bodies"])] if "bodies" in st else st["body"]
+    b1, b2 = f3(*bd[0]), f3(*bd[1])
+    glow = GGL[gi]; hot = np.minimum(255, glow + 40 + 110*fl)
+    mode = st["lit"] if lit else ""
+    cap = GGL[(gi + 2) % NP_]                                           # second colour for the capsule end cap
+    for j in np.nonzero(np.einsum('kj,kj->k', m["sn"], F.C - m["sc"]) > 0)[0]:
+        j2 = (j + 1) % K
+        sh = 0.50 + 0.50*max(0.0, float(m["sn"][j] @ LIGHT))
+        c1, c2 = b1*sh, b2*sh
+        if mode == "rim": c1, c2 = hot, glow
+        elif mode == "both": c1 = c2 = np.minimum(255, glow*0.35 + 175 + 40*fl)    # white-hot rim
+        elif mode == "panel" and m["sn"][j] @ pa[gi] < -0.5: c1, c2 = np.minimum(255, cap + 60), cap
+        grad_face(frame, np.array([qt[j], qt[j2], qb[j2], qb[j]]), c1, c2, None, 0.0)
+    if not top_visible(F, gi):                                          # seen from below
+        grad_face(frame, qb, b2*0.5, b2*0.35, None, 0.0)
+        for d in st.get("detail", ()): DETAILS[d](frame, F, gi, lit, hot, glow)
+        return
+    inner = F.PJ(top_pts(gi, m["uv"]*0.82))[0]                          # bevel: rim first, then the inset face
+    if mode == "both":
+        grad_face(frame, qt, np.minimum(255, glow*0.35 + 175), glow, None, 0.0)
+        grad_face(frame, inner, glow*0.62, glow*0.40, None, 0.10)
+    elif mode == "top":
+        grad_face(frame, qt, glow*0.80, glow*0.55, (255.0, 255.0, 255.0), 0.0)
+        grad_face(frame, inner, hot, glow, None, 0.30)
+    else:
+        grad_face(frame, qt, np.minimum(255, b1 + 40), b2*0.85, tup(np.minimum(255, b1 + 60)), 0.0)
+        f1, f2 = (f3(*st["face"][0]), f3(*st["face"][1])) if "face" in st else (b1, b2)
+        grad_face(frame, inner, f1, f2, None, 0.22)
+    for d in st.get("detail", ()): DETAILS[d](frame, F, gi, lit, hot, glow)
+
+if ARMS:                                                # one bent arm per block: underside centre -> elbow -> ball joint on the wall
+    _bc = pc - pn*half[:, 2:3]; _el = _bc - pn*0.16
+    _ft = _el + np.array([-0.55, 0.0, 0.0]); _ft[:, 1] = WALL_Y
+    ARM = np.stack([_bc, _el, _ft], axis=1); ARM_W = to_wall(ARM)
+
+def layer_rods(F, frame):
+    """The pins that hold each block to the wall, with their chrome feet."""
+    sel = F.sel
+    if not len(sel): return
+    if ARMS:
+        q, z = F.PJ(ARM[sel]); ok = z.min(axis=1) > 0.3
+        cv2.polylines(frame, list(fx(q[ok])), False, ROD_COL, max(2, int(round(FOCAL*0.030/F.zB))), AA, SHIFT)
+        for (x, y), zz in zip(fx(q[ok][:, 2]), z[ok][:, 2]):
+            cv2.circle(frame, (int(x), int(y)), int(FOCAL*0.045/zz*SUB), ROD_COL, -1, AA, SHIFT)
+        return
+    A2, ZA = F.PJ(anch[sel]); F2, ZF = F.PJ(feet[sel])
+    AF = np.concatenate([A2, F2], axis=1)
+    lo, hi = AF.min(axis=1), AF.max(axis=1)
+    okr = ((ZA.min(axis=1) > 0.3) & (ZF.min(axis=1) > 0.3) &
+           (hi[:, 0] > -60) & (lo[:, 0] < W + 60) & (hi[:, 1] > -60) & (lo[:, 1] < H + 60))
+    kr = np.where(okr)[0]
+    if len(kr):
+        QF = fx(F2[kr]); RF = (FOCAL*0.03/ZF[kr]*SUB).astype(int)
+        for a in range(len(kr)):
+            for j in (0, 1):
+                cv2.circle(frame, (int(QF[a, j, 0]), int(QF[a, j, 1])), int(RF[a, j]), (150, 154, 168), -1, AA, SHIFT)
+        cv2.polylines(frame, list(fx(np.stack([F2[kr], A2[kr]], axis=2).reshape(-1, 2, 2))), False,
+                      ROD_COL, max(1, int(round(FOCAL*0.018/F.zB))), AA, SHIFT)
