@@ -63,7 +63,7 @@ THEMES = {
         TRAIL=False,                                  # blue smoke + sparkles behind the ball
         SWIRL_COLS=None,                              # colour bands of the swirl ball (None = the orange/cyan default)
         ARMS=False,                                   # True = one bent arm with a wall joint per block instead of two pins
-        DOF=3.0,                                      # lens blur away from the ball's height (0 = everything sharp)
+        DOF=0.0,                                      # lens blur away from the ball's height (0 = everything sharp)
         RAIL_K=1.0,                                   # rail brightness (1 = chrome, 0.2 = dark)
         INSTRUMENTS=True,                             # True = recognised instruments pick the block (INSTRUMENT_BLOCKS)
         BLOCK_ORDER=("plank",)),                      # block family per instrument section, in order of appearance
@@ -83,7 +83,7 @@ THEMES = {
         GLOW_COLS=None, BALL_STYLE="swirl", TILE=(0.84, 0.42, 0.5),
         BG_CYCLE=(9.0, (98, 100, 145), (122, 100, 150), (92, 114, 152)), BG_DIAG=0.30, TRAIL=False,
         SWIRL_COLS=[(214, 30, 96), (255, 110, 160), (255, 240, 246), (150, 20, 110), (255, 200, 80), (214, 30, 96), (255, 255, 255)],
-        ARMS=False, DOF=4.0, RAIL_K=1.0, INSTRUMENTS=True,
+        ARMS=False, DOF=0.0, RAIL_K=1.0, INSTRUMENTS=True,
         BLOCK_ORDER=("pad", "slab", "hex", "capsule")),
 }
 THEMES["neon"] = {**THEMES["pastel"], **dict(         # near-black wall, strong neon glow
@@ -110,7 +110,7 @@ THEMES["cubes"] = {**THEMES["pastel"], **dict(        # grey tiled wall, speaker
     WALL_TILES=True, TILE=(0.09, 0.09, 0.0),
     BG_BASE=112.0, BG_SPOT=14.0, BG_TINT=(1.00, 1.00, 1.02),
     SPILL_SIG=(70.0, 70.0), SPILL_UP=0.0, SPILL_GAIN=0.35, GLOW_HOLD=0.55,
-    SHADOW_K=0.38, SHADOW_SOFT=3.0, SUN=(0.35, 0.80, -0.45), BG_CYCLE=None, BG_DIAG=0.0, DOF=3.0, SWIRL_COLS=None,
+    SHADOW_K=0.38, SHADOW_SOFT=3.0, SUN=(0.35, 0.80, -0.45), BG_CYCLE=None, BG_DIAG=0.0, DOF=0.0, SWIRL_COLS=None,
     WALL_Y=0.62, ROD_COL=(22, 22, 26),
     BALL_STYLE="rainbow", BALL_COLS=((196, 226, 250), (16, 88, 240), (150, 215, 255)),   # BALL_COLS only matter with --ball glass
     BADGE=False, PROPS=False,
@@ -121,7 +121,7 @@ THEMES["dusk"] = {**THEMES["pastel"], **dict(         # red-to-violet gradient w
     BG_CYCLE=(7.0, (196, 58, 66), (150, 48, 112), (98, 48, 166), (176, 60, 96)),
     SPILL_SIG=(60.0, 60.0), SPILL_UP=0.0, SPILL_GAIN=0.22, GLOW_HOLD=0.60, BLOOM=(10.0, 1.7, 130),
     SHADOW_K=0.72, SHADOW_SOFT=7.0, SUN=(-0.85, 0.32, -0.30),
-    ARMS=True, DOF=7.0, RAIL_K=0.18, INSTRUMENTS=False,              # keeps the disc/strip look of the reference
+    ARMS=True, DOF=0.0, RAIL_K=0.18, INSTRUMENTS=False,              # keeps the disc/strip look of the reference
     WALL_Y=0.55, ROD_COL=(16, 14, 18),
     BALL_STYLE="swirl", TRAIL=True,
     SWIRL_COLS=[(24, 28, 150), (44, 56, 205), (246, 246, 255), (24, 28, 150), (240, 200, 60), (18, 20, 104), (255, 255, 255)],

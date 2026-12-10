@@ -19,7 +19,8 @@ subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", input_path, "-vn",
                 "-ar", "48000", "-acodec", "pcm_s16le", AUDIO_ST], check=True)
 
 def pick_encoder():
-    nv = ["-c:v", "h264_nvenc", "-preset", "fast", "-b:v", "10M", "-maxrate", "14M", "-bufsize", "20M"]
+    k = (W/1080)**2                                     # bitrate limits grow with the pixel count (4K = 4x of 1080)
+    nv = ["-c:v", "h264_nvenc", "-preset", "fast", "-b:v", f"{10*k:.0f}M", "-maxrate", f"{14*k:.0f}M", "-bufsize", f"{20*k:.0f}M"]
     test = ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=c=gray:s={W}x{H}:r={FPS}:d=0.2",
             "-pix_fmt", "yuv420p"] + nv + ["-f", "null", "-"]
     try:
@@ -27,7 +28,7 @@ def pick_encoder():
     except Exception:
         pass
     return ["-c:v", "libx264", "-preset", "superfast", "-crf", "19", "-profile:v", "high",
-            "-maxrate", "14M", "-bufsize", "28M"], "CPU (x264)"
+            "-maxrate", f"{14*k:.0f}M", "-bufsize", f"{28*k:.0f}M"], "CPU (x264)"
 enc, enc_name = pick_encoder()
 print("Encoder:", enc_name)
 
