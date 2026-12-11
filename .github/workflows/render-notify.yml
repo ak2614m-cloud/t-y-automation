@@ -1,0 +1,32 @@
+name: render-notify
+on:
+  workflow_run:
+    workflows: ["render"]
+    types: [completed]
+permissions:
+  actions: read
+  checks: read
+jobs:
+  notify:
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Collect failure details and tell n8n
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOOK: ${{ secrets.N8N_WEBHOOK }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          TITLE: ${{ github.event.workflow_run.display_title }}
+          REPO: ${{ github.repository }}
+        run: |
+          CHAT_ID=$(echo "$TITLE" | sed -n 's/.*chat:\([0-9-]*\).*/\1/p')
+          JOB=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" --jq '.jobs[0]')
+          JOB_ID=$(echo "$JOB" | jq -r .id)
+          STEP=$(echo "$JOB" | jq -r '[.steps[] | select(.conclusion=="failure" or .conclusion=="cancelled")][0].name // "unknown"')
+          ANN=$(gh api "repos/$REPO/check-runs/$JOB_ID/annotations" --jq '[.[] | select(.annotation_level!="notice") | .message] | join(" | ")' 2>/dev/null | head -c 600 || true)
+          TAIL=$(gh api "repos/$REPO/actions/jobs/$JOB_ID/logs" 2>/dev/null | tr '\r' '\n' | grep -v 'Rendering:' | tail -n 14 || true)
+          jq -n --arg status "$CONCLUSION" --arg run_id "$RUN_ID" --arg chat_id "$CHAT_ID" \
+                --arg failed_step "$STEP" --arg annotations "$ANN" --arg log_tail "$TAIL" \
+                '{status:$status,run_id:$run_id,chat_id:$chat_id,failed_step:$failed_step,annotations:$annotations,log_tail:$log_tail}' \
+            | curl -s -X POST "$HOOK" -H "Content-Type: application/json" -d @-
