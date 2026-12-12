@@ -396,7 +396,11 @@ cam  = np.stack([fx_, np.zeros_like(fx_), fz_], axis=1) - fwd*CAM_D
 wm_width = 0.70*W/FOCAL*(CAM_D + WALL_Y)
 wms = []
 if WATERMARK.strip() or A.logo:
-    pass                                                # rendered as a fixed screen overlay above scene geometry
+    z = CTR[:, 2].max() - 3.0
+    while z > CTR[:, 2].min() - 6.0:
+        k = int(np.argmin(np.abs(CTR[:, 2] - z)))
+        wms.append((float(fx_[k]), float(z)))
+        z -= 3000*M
 
 print(f"{n_real} notes ({n_real/DUR:.1f} per second) | {len(rails)} rails | {DUR:.1f} s | "
       f"{N_FRAMES} frames at {W}x{H}, {FPS} fps | hops that still clip: {n_clip}")

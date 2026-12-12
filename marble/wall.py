@@ -88,31 +88,25 @@ def layer_tiles(F, frame):
     return cv2.add(frame, cv2.merge([tm, tm, tm]))
 
 def layer_watermark(F, frame, shade=None):
-    """Watermark painted ON the wall: a real wall-plane quad, perspective-correct, kept at a fixed spot of the screen.
-    Blocks, rods, rails and the ball pass in front of it, and shadows fall across it."""
-    ax, ay = W*0.5, H*0.16                                         # where it sits on screen (fraction of the frame)
-    d = F.f + ((ax - PPX)/FOCAL)*F.r + ((PPY - ay)/FOCAL)*F.u      # view ray through that pixel
-    if d[1] <= 1e-6: return
-    P = F.C + ((WALL_Y - F.C[1])/d[1])*d                            # where the ray meets the wall
-    px_m = FOCAL/max(float((P - F.C) @ F.f), 1e-3)                  # pixels per metre at the wall
-    tw = min(0.42*W, 520.0*S); th = tw*TH/TW
-    if th > 0.075*H: tw *= 0.075*H/th
-    hw = 0.5*tw/px_m; hh = hw*TH/TW                                 # half width / height on the wall (metres)
-    wx, wz = float(P[0]), float(P[2])
-    q, zq = F.PJ(np.array([[wx-hw, WALL_Y, wz+hh], [wx+hw, WALL_Y, wz+hh],
-                           [wx+hw, WALL_Y, wz-hh], [wx-hw, WALL_Y, wz-hh]]))
-    if (zq < 0.3).any(): return
-    x0, x1 = max(0, int(np.floor(q[:, 0].min()))), min(W, int(np.ceil(q[:, 0].max())))
-    y0, y1 = max(0, int(np.floor(q[:, 1].min()))), min(H, int(np.ceil(q[:, 1].max())))
-    if x1 <= x0 or y1 <= y0: return
-    Mh = cv2.getPerspectiveTransform(TEX_SRC, (q - [x0, y0]).astype(np.float32))
-    wp = cv2.warpPerspective(WM, Mh, (x1 - x0, y1 - y0), flags=cv2.INTER_LINEAR,
-                             borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-    r, c = np.nonzero(wp[..., 3] > 0)                              # only where the text/logo covers (texture is premultiplied)
-    if not len(r): return
-    roi = frame[y0:y1, x0:x1]; a = wp[r, c, 3:4]*WM_OPACITY
-    sf = (shade[y0 + r, x0 + c, None].astype(np.float32)/255.0) if shade is not None else 1.0
-    roi[r, c] = np.clip(roi[r, c].astype(np.float32)*(1 - a) + wp[r, c, :3]*WM_OPACITY*sf, 0, 255).astype(np.uint8)
+    """Draw embossed watermarks at fixed world positions on the wall."""
+    for wx, wz in wms:
+        if abs(wz - F.B[2]) > 9: continue
+        q, zq = F.PJ(np.array([[wx-WHW, WALL_Y, wz+WHH], [wx+WHW, WALL_Y, wz+WHH],
+                               [wx+WHW, WALL_Y, wz-WHH], [wx-WHW, WALL_Y, wz-WHH]]))
+        if (zq < 0.3).any(): continue
+        x0, x1 = max(0, int(np.floor(q[:, 0].min()))), min(W, int(np.ceil(q[:, 0].max())))
+        y0, y1 = max(0, int(np.floor(q[:, 1].min()))), min(H, int(np.ceil(q[:, 1].max())))
+        if x1 <= x0 or y1 <= y0: continue
+        Mh = cv2.getPerspectiveTransform(TEX_SRC, (q - [x0, y0]).astype(np.float32))
+        wp = cv2.warpPerspective(WM, Mh, (x1 - x0, y1 - y0), flags=cv2.INTER_LINEAR,
+                                 borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        r, c = np.nonzero(wp[..., 3] > 0)
+        if not len(r): continue
+        roi = frame[y0:y1, x0:x1]
+        a = wp[r, c, 3:4]*WM_OPACITY
+        sf = (shade[y0 + r, x0 + c, None].astype(np.float32)/255.0) if shade is not None else 1.0
+        roi[r, c] = np.clip(roi[r, c].astype(np.float32)*(1 - a) +
+                            wp[r, c, :3]*WM_OPACITY*sf, 0, 255).astype(np.uint8)
 
 def layer_badge(F, frame):
     """Section number in the top-left corner for the first seconds of each instrument section."""

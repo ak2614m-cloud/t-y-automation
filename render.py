@@ -112,6 +112,7 @@ def render_frame(fi):
     frame = layer_wall(F)
     if WALL_TILES: frame = layer_tiles(F, frame)
     frame = cv2.multiply(frame, cv2.merge([shade, shade, shade]), scale=1.0/255.0)
+    if HAS_WM: layer_watermark(F, frame, shade)
     layer_rods(F, frame)
     layer_props(F, frame)
     if TRAIL: layer_trail(F, frame)
@@ -123,7 +124,6 @@ def render_frame(fi):
     layer_bloom(F, frame)
     if BADGE and len(BLOCK_ORDER) > 1: layer_badge(F, frame)
     if DOF: frame = layer_dof(F, frame)
-    if HAS_WM: layer_watermark(F, frame)
     return frame.tobytes()
 
 # ---------- parallel render: one worker process per CPU core, frames written in order ----------
