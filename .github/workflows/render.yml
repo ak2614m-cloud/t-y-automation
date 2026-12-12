@@ -1,4 +1,5 @@
 name: render
+run-name: "render chat:${{ inputs.chat_id }}"
 on:
   workflow_dispatch:
     inputs:
@@ -7,7 +8,7 @@ on:
       detect_on: { description: "piano | other | mix", default: "piano" }
       theme: { description: "(empty = random) | studio | pastel | neon | sunset | snow | cubes | dusk", default: "" }
       ball: { description: "ball look: (empty = theme default) | marble | glass | swirl | rainbow", default: "" }
-      width: { description: "video width: 2160 = 4K (default) | 1440 | 1080 = about 4x faster", default: "2160" }
+      width: { description: "video width: 1080 (default, fastest) | 1440 | 2160 = 4K (about 4x slower, needs lots of RAM)", default: "1080" }
 jobs:
   render:
     runs-on: ubuntu-latest
@@ -42,13 +43,15 @@ jobs:
         uses: actions/cache@v4
         with: { path: ~/panns_data, key: panns-cnn14-decisionlevelmax-v1 }
       - name: Render
-        run: python render.py "$SRC_PATH" out.mp4 --detect-on "${{ inputs.detect_on }}" --theme "${{ inputs.theme }}" --ball "${{ inputs.ball }}" --width "${{ inputs.width || '2160' }}" --logo "$([ -f logo.png ] && echo logo.png)"
+        run: |
+          echo "cores: $(nproc), RAM: $(free -m | awk 'NR==2{print $2}') MB, width: ${{ inputs.width || '1080' }}"
+          (while true; do sleep 15; echo "MEM $(free -m | awk 'NR==2{print "used="$3"MB avail="$7"MB"}')"; done) &
+          python render.py "$SRC_PATH" out.mp4 --detect-on "${{ inputs.detect_on }}" --theme "${{ inputs.theme }}" --ball "${{ inputs.ball }}" --width "${{ inputs.width || '1080' }}" --logo "$([ -f logo.png ] && echo logo.png)"
       - uses: actions/upload-artifact@v4
         with: { name: video, path: out.mp4, retention-days: 3 }
       - name: Notify n8n
-        if: always() && env.HOOK != ''
+        if: success() && env.HOOK != ''
         env:
-          HOOK: ${{ secrets.N8N_WEBHOOK }}
           STATUS: ${{ job.status }}
         run: |
           curl -s -X POST "$HOOK" -H "Content-Type: application/json" \
