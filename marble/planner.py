@@ -15,7 +15,8 @@ from scipy.ndimage import gaussian_filter1d, uniform_filter1d, maximum_filter1d
 W = int(VIDEO_WIDTH)//4*4
 H = int(round(W*16/9/2))*2
 DUR = dur_audio
-N_FRAMES = int(np.floor(DUR*FPS))
+N_FRAMES = max(2, int(round(DUR*FPS)))
+LOOP_DURATION = N_FRAMES/FPS
 
 # ---------- 4b. constants ----------
 BALL_R = 0.13
@@ -24,25 +25,35 @@ g, vy  = GRAV*M, VY_BOUNCE*M
 G      = np.array([0.0, 0.0, -g])
 Yv     = np.array([0.0, 1.0, 0.0])
 PLANK_T, ROD_R = 0.055, 0.012
+CONTACT_MARGIN = 0.006                              # small clearance prevents face clipping without visible float
 RAIL_R, RAIL_HALF = 0.012, 0.08
 RAIL_H = float(np.sqrt((BALL_R + RAIL_R)**2 - RAIL_HALF**2))
 KROLL  = 5.0/7.0
-GAP_RAIL, MAX_RAIL_GAP = 1.0, 2.6
+GAP_RAIL, MAX_RAIL_GAP = 0.5, 1.2                   # gaps from 0.5 s roll along a short rail
+MAX_BLOCK_RUN = 6                                   # after this many quick blocks in a row, notes are skipped until a rail fits
+POCKET_GAP = 0.25                                   # runs of notes closer than this ricochet side to side between facing blocks
 DROP_MIN = 0.25
 DROP_MAX = max(DROP_MIN + 0.1, 0.5*g*0.75**2 - vy*0.75)
 HARD_V, HSPEED, XLIM, TOL = 550*M, 1.5, 1.6, 0.004
-HFOV, CAM_D = 43.6, 4.6
+HFOV, CAM_D = 43.6, 4.1
 FOCAL = (W/2)/np.tan(np.radians(HFOV/2))
 PALETTE = [(90,106,176), (47,95,196), (26,181,192), (60,80,150), (38,52,130), (26,30,46)]
 
 # ---------- 4c. hit schedule ----------
-real = [o for o in onsets if 0.12 <= o <= DUR - 0.05]
+real = [o for o in onsets if 0.0 <= o <= DUR - 0.05]
 TWO = VOICES is not None
-if TWO: MAX_RAIL_GAP = 1.6                              # shorter rails keep the two balls close together
 
 def make_hits(real):
     """(time, audible) for every block: the notes, plus silent ones that split long pauses into several rails."""
     if not real: real = list(np.arange(0.5, max(0.6, DUR - 0.1), 0.5))
+    keep, run = [], 0
+    for o in real:                                      # break long runs of quick blocks with a rail (the music keeps playing)
+        if keep and o - keep[-1] < GAP_RAIL:
+            if run >= MAX_BLOCK_RUN: continue
+            run += 1
+        else: run = 0
+        keep.append(o)
+    real = keep
     hits = []
     if real[0] > 0.6: hits.append((0.2, False))
     hits += [(o, True) for o in real]
@@ -80,7 +91,7 @@ def block_styles(T, who=""):
 def drop_for(dt): return float(np.clip(0.5*g*dt*dt - vy*dt, DROP_MIN, DROP_MAX))
 
 def fl_pts(p0, v0, dt):
-    tt = np.linspace(0.0, dt, max(4, int(dt*240) + 2))[:, None]
+    tt = np.linspace(0.0, dt, max(8, int(dt*480) + 2))[:, None]
     return p0 + v0*tt + 0.5*G*tt*tt
 
 def box_sdf(p, c, Rm, half):
@@ -125,7 +136,7 @@ def make_plank(Pc, vin, vout, audible, t, k, style, small=False, sc=1.0):
     Dp = float(rng.uniform(0.34, 0.40))
     L, Dp, Tk = st.get("L", L), st.get("D", Dp), PLANK_T*st.get("thick", 1.0)   # the block family sets the real size
     L, Dp = L*sc, Dp*sc                                 # sc < 1: last resort, a smaller block that fits between its neighbours
-    c = Pc - n*(BALL_R + Tk/2) + a*float(rng.uniform(-0.2, 0.2))*L
+    c = Pc - n*(BALL_R + CONTACT_MARGIN + Tk/2) + a*float(rng.uniform(-0.2, 0.2))*L
     base = c - n*(Tk/2) + b*(Dp/2 - 0.03)
     return dict(c=c, a=a, b=b, n=n, L=L, D=Dp, rgb=rgb, t=t, audible=audible, vn=0.0, style=style, bp=Pc.copy(),
                 Rm=np.stack([a, b, n], axis=1), half=np.array([L, Dp, Tk])/2,
@@ -189,7 +200,7 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None):
 
     def attempt_gap(i, P, vin, pref, k):
         ta, tb = T[i], T[i+1]; gap = tb - ta
-        widen = 1.0 + 0.07*min(k, 39); sc = 1.0 if k < 60 else 0.75 if k < 90 else 0.55
+        widen = 1.0 + 0.07*min(k, 4); sc = 1.0 if k < 60 else 0.75 if k < 90 else 0.55
         parts, hard = [], [1.0]                         # hard = objects overlapping each other: never allowed if avoidable
         lob, lch = near_lead(P[2]); obs_ = obs + lob; chunks_ = chunks + lch
         def room(Pn):                                   # the next block goes under Pn: leave space for it beside the first ball's things
@@ -200,11 +211,17 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None):
                     4.5 - abs(float(end[2] - q[-1, 2]))]
         if gap < GAP_RAIL:                                              # ---- normal hop ----
             small = gap < 0.25
-            sd = pref if k % 3 != 2 else -pref
-            step = sd*max(0.34 if small else 0.42, HSPEED*float(rng.uniform(0.6, 1.3))*min(gap, 0.7))*widen
+            pocket = gap < POCKET_GAP and k < 60 and ((i > 0 and ta - T[i-1] < POCKET_GAP) or (i + 2 < len(T) and T[i+2] - tb < POCKET_GAP))
+            if pocket:                                  # fast run: reverse every hop, short step -> a tight zigzag between facing blocks
+                sd = -side
+                step = sd*float(rng.uniform(0.75, 0.95))*min(widen, 1.4)   # wide diagonal rebounds, not a vertical chute
+            else:
+                sd = pref if k % 3 != 2 else -pref
+                step = sd*max(0.34 if small else 0.42, HSPEED*float(rng.uniform(0.6, 1.3))*min(gap, 0.7))*widen
             yj = float(np.clip(rng.normal(0, 0.02), -0.04, 0.04))
             if zline is None: dz = drop_for(gap)
             else: dz = float(np.clip(P[2] - (zline[2] - zline[0]*(tb - zline[1])), -0.4, DROP_MAX))   # aim at the shared line
+            if pocket: dz = max(dz, 0.6*abs(step))      # drop ~30 deg below the bounce: faces tilt, the ball keeps falling
             Pn = np.array([P[0] + step, yj, P[2] - dz*float(rng.uniform(0.9, 1.12))])
             vout = (Pn - P - 0.5*G*gap*gap)/gap
             pk = make_plank(P, vin, vout, hits[i][1], ta, i, styles[i], small, sc)
@@ -220,7 +237,7 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None):
             ctr = lane if lead is None else lead_at([ta])[0, 0] + lane
             sd0 = -float(np.sign(P[0] - ctr)) if abs(P[0] - ctr) > 0.3 else pref
             sd = sd0 if k % 4 != 3 else -sd0
-            f_lo, f_hi = (0.22, 0.28) if gap < 1.4 else (0.30, 0.36)
+            f_lo, f_hi = (0.30, 0.36) if gap >= 1.4 else (min(0.22, 0.28*gap), min(0.28, 0.34*gap))   # short gaps: short hops on/off the rail
             tf1 = float(rng.uniform(f_lo, f_hi)); tf2 = float(rng.uniform(f_lo, f_hi))
             Ps = np.array([P[0] + sd*float(rng.uniform(0.5, 0.8))*widen, P[1],
                            P[2] - drop_for(tf1)*float(rng.uniform(1.0, 1.3))])
@@ -234,6 +251,7 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None):
             F1 = fl_pts(P, vout, tf1)
             rl = make_rail(Ps, vout + G*tf1, sd, gap - tf1 - tf2)
             t_r0 = ta + tf1; t_r1 = t_r0 + rl['tc'][-1]; tf2 = tb - t_r1
+            if tf2 < 0.06: parts.append(-1.0); tf2 = 0.06       # rail too long for the gap: reject this try
             F2 = fl_pts(rl['pts'][-1], rl['ve'], tf2)
             RP = rl['pts'][::4]
             parts += [clearance(F1, pk) - (BALL_R - TOL), clearance(F1, rl) - (BALL_R - TOL),
@@ -301,7 +319,7 @@ def eval_path(tt, segs):
     return pos, om
 
 def make_squash(planks):
-    sq = np.zeros((N_FRAMES, 4)); nsq = max(2, int(round(0.066*FPS)))
+    sq = np.zeros((N_FRAMES + 1, 4)); nsq = max(2, int(round(0.066*FPS)))
     for pk in planks:
         if pk['vn'] > HARD_V:
             f0 = int(np.ceil(pk['t']*FPS - 1e-6))
@@ -310,6 +328,7 @@ def make_squash(planks):
     return sq
 
 tf = np.arange(N_FRAMES)/FPS
+tf = np.r_[tf, LOOP_DURATION]                       # include the exact loop endpoint for state matching
 if not TWO:
     hits = make_hits(real); T = [h[0] for h in hits]
     segs, planks, rails, n_clip = plan_path(hits, block_styles(T))
@@ -318,7 +337,7 @@ if not TWO:
     n_real = len(real)
 else:                                                   # the busier hand plans freely; the other follows its height in the next lane
     OFF = 1.5                                           # how far the second ball keeps to the side of the first
-    vs = sorted([[o for o in v if 0.12 <= o <= DUR - 0.05] for v in VOICES], key=len, reverse=True)
+    vs = sorted([[o for o in v if 0.0 <= o <= DUR - 0.05] for v in VOICES], key=len, reverse=True)
     side2 = 1.0 if len(VOICES[0]) >= len(VOICES[1]) else -1.0     # low notes left of high notes
     hitsA = make_hits(vs[0]); TA = [h[0] for h in hitsA]
     rate = float(np.mean([drop_for(b - a) for a, b in zip(onsets[:-1], onsets[1:]) if b - a < GAP_RAIL]))*len(onsets)/DUR
@@ -341,7 +360,7 @@ squash = BALLS[0][2]
 def shrink(pk, f):
     Tk = 2*pk['half'][2]*(f if pk['half'][2] > 0.06 else 1.0)          # thick blocks (cubes) get thinner too
     off = (pk['c'] - (pk['bp'] - pk['n']*(BALL_R + pk['half'][2]))) @ pk['a']  # sideways offset of the block from the hit point
-    pk['c'] = pk['bp'] - pk['n']*(BALL_R + Tk/2) + pk['a']*off*f        # the top face stays where the ball lands
+    pk['c'] = pk['bp'] - pk['n']*(BALL_R + CONTACT_MARGIN + Tk/2) + pk['a']*off*f # top face stays outside the ball
     pk['L'] *= f; pk['D'] *= f
     pk['half'] = np.array([pk['L'], pk['D'], Tk])/2
     base = pk['c'] - pk['n']*pk['half'][2] + pk['b']*(pk['D']/2 - 0.03)
@@ -362,13 +381,14 @@ CTR = ball if not TWO else 0.5*(ball + ball2)           # the camera and spotlig
 # ---------- 4g. camera: front-on, follows a smoothed path so the ball moves in frame ----------
 viewW, viewH = W/FOCAL*CAM_D, H/FOCAL*CAM_D
 for sc in (1.0, 0.75, 0.55, 0.4, 0.3, 0.2):
-    fx_ = gaussian_filter1d(CTR[:, 0], 0.55*sc*FPS, mode='nearest')
-    fz_ = gaussian_filter1d(CTR[:, 2], 0.32*sc*FPS, mode='nearest')
+    fx_ = gaussian_filter1d(CTR[:, 0], 0.72*sc*FPS, mode='nearest')
+    fz_ = gaussian_filter1d(CTR[:, 2], 0.52*sc*FPS, mode='nearest')
     dx_ = np.concatenate([b[0][:, 0] - fx_ for b in BALLS]); dz_ = np.concatenate([b[0][:, 2] - fz_ for b in BALLS])
     if np.abs(dx_).max() < 0.36*viewW and dz_.max() < 0.30*viewH and dz_.min() > -0.40*viewH: break
-yaw  = np.radians(CAM_YAW_DEG) + 0.06*np.sin(2*np.pi*tf/11.0) + 0.03*np.sin(2*np.pi*tf/4.7 + 1.0)
-pit  = np.radians(CAM_PITCH_DEG) + 0.02*np.sin(2*np.pi*tf/9.0 + 0.5)
-roll = np.radians(CAM_ROLL_DEG) + 0.03*np.sin(2*np.pi*tf/8.3) + 0.012*np.sin(2*np.pi*tf/3.1 + 1.0)
+fz_ = fz_ - 0.10*viewH                                  # look ahead: frame sits a little below the ball, so the next blocks show early
+yaw  = np.radians(CAM_YAW_DEG) + 0.025*np.sin(2*np.pi*tf/LOOP_DURATION)
+pit  = np.radians(CAM_PITCH_DEG) + 0.008*np.sin(2*np.pi*tf/LOOP_DURATION + 0.5)
+roll = np.radians(CAM_ROLL_DEG) + 0.012*np.sin(2*np.pi*tf/LOOP_DURATION) + 0.006*np.sin(4*np.pi*tf/LOOP_DURATION + 1.0)
 fwd  = np.stack([np.sin(yaw)*np.cos(pit), np.cos(yaw)*np.cos(pit), -np.sin(pit)], axis=1)
 cam  = np.stack([fx_, np.zeros_like(fx_), fz_], axis=1) - fwd*CAM_D
 
@@ -376,10 +396,7 @@ cam  = np.stack([fx_, np.zeros_like(fx_), fz_], axis=1) - fwd*CAM_D
 wm_width = 0.70*W/FOCAL*(CAM_D + WALL_Y)
 wms = []
 if WATERMARK.strip() or A.logo:
-    z = CTR[:, 2].max() - 3.0
-    while z > CTR[:, 2].min() - 6.0:
-        k = int(np.argmin(np.abs(CTR[:, 2] - z)))
-        wms.append((float(fx_[k]), float(z))); z -= 3000*M
+    pass                                                # rendered as a fixed screen overlay above scene geometry
 
 print(f"{n_real} notes ({n_real/DUR:.1f} per second) | {len(rails)} rails | {DUR:.1f} s | "
       f"{N_FRAMES} frames at {W}x{H}, {FPS} fps | hops that still clip: {n_clip}")

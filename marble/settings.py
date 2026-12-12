@@ -8,6 +8,7 @@ ap.add_argument("--watermark",default="@gravitykeys"); ap.add_argument("--workdi
 ap.add_argument("--theme",default="",help="look: studio | pastel | neon | sunset | snow | cubes | dusk; empty = pick one at random")
 ap.add_argument("--ball",default="",choices=["","marble","glass","swirl","rainbow"],help="ball look; empty = the theme's own")
 ap.add_argument("--logo",default="",help="image file (PNG with transparency works best) shown on the wall instead of the text watermark")
+ap.add_argument("--two-balls",action="store_true",help="allow a second ball when the music is two-handed (default: one ball)")
 ap.add_argument("--stills",default="",help="comma-separated seconds: write PNG previews next to OUTPUT instead of a video")
 A=ap.parse_args()
 WORK=A.workdir; os.makedirs(WORK,exist_ok=True)
@@ -17,16 +18,18 @@ DETECT_ON        = A.detect_on
 WATERMARK        = A.watermark
 VIDEO_WIDTH      = A.width
 FPS              = A.fps
-SYNC_OFFSET      = 0.0     # seconds; hits look late -> try -0.03, look early -> try +0.03
-NOTE_SENSITIVITY = 1.0     # above 1 = more notes get a block, below 1 = fewer, default=1.0
-TUNE_DB          = -40.0    # no block where the note track is this far (dB) below its loud parts for 1.5 s (near-silence) -> rails
-TWO_BALL_MIN     = 0.15     # a second ball joins when at least this share of notes are two-handed (low + high note together)
-TUNE_MUSIC       = 0.10     # no block where the recogniser hears less music than this (0-1) or more talking than music -> rails
-GRAV             = 2800.0  # gravity, px/s^2 (scale: ball radius = 28 px)
-VY_BOUNCE        = 220.0   # upward speed after a normal hit, px/s
-SECTION_DB       = 5.0    # how different the sound must get (dB) before the block family changes; lower = more changes
-INSTR_MIN        = 0.08   # how sure the instrument recogniser must be (0-1) before a hit takes that instrument's block
-INSTR_HOLD       = 1.0    # seconds an instrument's block is kept before it may switch again (stops flicker)
+# None = measured from each song (printed as "Auto settings: ..."); a number pins the setting by hand.
+SYNC_OFFSET      = 0.0     # seconds; hits look late -> try -0.03, look early -> try +0.03 (a visual judgement, so never automatic)
+NOTE_SENSITIVITY = None    # above 1 = more notes found, below 1 = fewer. Auto: 1.0, raised for quiet/sparse songs
+NOTE_RATE        = 3.0     # most blocks per second; denser songs keep their strongest notes (the music still plays every note)
+TUNE_DB          = -40.0    # no block where the note track is this far (dB) below its loud parts for 1.5 s (near-silence) -> rails; already relative to each song
+TWO_BALL_MIN     = None     # a second ball joins when at least this share of notes are two-handed. Auto: 0.15, higher for dense songs
+TUNE_MUSIC       = None     # no block where the recogniser hears less music than this (0-1) or more talking than music. Auto: half the song's median, max 0.10
+GRAV             = None    # gravity, px/s^2 (ball radius = 28 px). Auto: a typical hop drops ~3.5 ball radii at the song's tempo, never below 2800
+VY_BOUNCE        = None    # upward speed after a normal hit, px/s. Auto: 220 scaled with gravity, so bounce height stays the same
+SECTION_DB       = None    # how different the sound must get (dB) before the block family changes. Auto: about one change per 15 s
+INSTR_MIN        = None    # how sure the instrument recogniser must be (0-1). Auto: half this song's strong (90th percentile) instrument score, 0.05-0.20
+INSTR_HOLD       = None    # seconds an instrument's block is kept before it may switch (stops flicker). Auto: ~12 typical note gaps (a phrase), 3-6 s
 # block family per recognised instrument (AudioSet sound names). Hits where nothing here is heard use the theme's BLOCK_ORDER.
 INSTRUMENT_BLOCKS = {
     "key":     ["Piano", "Electric piano", "Keyboard (musical)", "Harpsichord", "Organ", "Electronic organ", "Hammond organ", "Accordion"],
@@ -60,7 +63,7 @@ THEMES = {
         BALL_STYLE="marble",                             # marble | glass (BALL_COLS = glass tint, ribbon, ribbon shine) | swirl (poured-paint colours) | rainbow (stripes)
         TILE=(0.84, 0.42, 0.5),                       # wall tile width, height (m) and row stagger (0 = square grid)
         BG_CYCLE=None, BG_DIAG=0.0,                   # (seconds per colour, wall colour 1, 2, ...) = wall drifts through them; diagonal light ramp
-        TRAIL=False,                                  # blue smoke + sparkles behind the ball
+        TRAIL=True,                                   # tapered motion trail and short sparks behind the ball
         SWIRL_COLS=None,                              # colour bands of the swirl ball (None = the orange/cyan default)
         ARMS=False,                                   # True = one bent arm with a wall joint per block instead of two pins
         DOF=0.0,                                      # lens blur away from the ball's height (0 = everything sharp)
@@ -81,7 +84,7 @@ THEMES = {
         SHADOW_SOFT=4.5, BLOOM=(9.0, 2.0, 110),
         BADGE=True, PROPS=True,
         GLOW_COLS=None, BALL_STYLE="swirl", TILE=(0.84, 0.42, 0.5),
-        BG_CYCLE=(9.0, (98, 100, 145), (122, 100, 150), (92, 114, 152)), BG_DIAG=0.30, TRAIL=False,
+        BG_CYCLE=(9.0, (98, 100, 145), (122, 100, 150), (92, 114, 152)), BG_DIAG=0.30, TRAIL=True,
         SWIRL_COLS=[(214, 30, 96), (255, 110, 160), (255, 240, 246), (150, 20, 110), (255, 200, 80), (214, 30, 96), (255, 255, 255)],
         ARMS=False, DOF=0.0, RAIL_K=1.0, INSTRUMENTS=True,
         BLOCK_ORDER=("pad", "slab", "hex", "capsule")),
@@ -112,7 +115,7 @@ THEMES["cubes"] = {**THEMES["pastel"], **dict(        # grey tiled wall, speaker
     SPILL_SIG=(70.0, 70.0), SPILL_UP=0.0, SPILL_GAIN=0.35, GLOW_HOLD=0.55,
     SHADOW_K=0.38, SHADOW_SOFT=3.0, SUN=(0.35, 0.80, -0.45), BG_CYCLE=None, BG_DIAG=0.0, DOF=0.0, SWIRL_COLS=None,
     WALL_Y=0.62, ROD_COL=(22, 22, 26),
-    BALL_STYLE="rainbow", BALL_COLS=((196, 226, 250), (16, 88, 240), (150, 215, 255)),   # BALL_COLS only matter with --ball glass
+    BALL_STYLE="glass", BALL_COLS=((196, 226, 250), (16, 88, 240), (150, 215, 255)),
     BADGE=False, PROPS=False,
     BLOCK_ORDER=("cube",))}                           # add more families here to switch block per instrument
 THEMES["dusk"] = {**THEMES["pastel"], **dict(         # red-to-violet gradient wall, black discs with glowing rims, sparkle trail

@@ -9,6 +9,7 @@ from .props import PROP_L
 DU        = BALL_R/35.0                 # V5 world unit -> metres (V5 ball radius was 35)
 N_DUST    = 14
 DUST_LIFE = 1.0/(0.036*60.0)            # V5 faded 0.036 per frame at 60 fps -> ~0.46 s
+IMPACT_LIFE = 0.36                     # short particle and shockwave burst
 DUST_G    = np.array([0.0, 0.0, -480.0*DU])
 DUST_COL  = np.minimum(255.0, GGL + 70.0)               # V5: glow colour brightened by 70
 drng = np.random.default_rng(2026)
@@ -35,7 +36,7 @@ def dust_dot(frame, x, y, rad, col, alpha):
     roi[:] = (roi*(1.0 - a) + col*a).astype(np.uint8)
 
 def layer_dust(F, frame):
-    """Sparkle burst on every hit."""
+    """Subtle particles on each physical block collision."""
     for k in F.dust_k:
         gi = F.sel[k]; d = float(F.since[k]); life = 1.0 - d/DUST_LIFE
         q, zq = F.PJ(DUST_P0[gi] + DUST_V[gi]*d + 0.5*DUST_G*d*d)
@@ -43,6 +44,18 @@ def layer_dust(F, frame):
             if zq[j] < 0.3: continue
             rad = max(1.0*S, FOCAL*BALL_R*(4.0/35.0)/zq[j]*life)
             dust_dot(frame, float(q[j, 0]), float(q[j, 1]), rad, DUST_COL[gi], life)
+
+def layer_impact_rings(F, frame):
+    """Expanding, fading contact rings on each block hit."""
+    for k in F.impact_k:
+        gi = F.sel[k]; d = float(F.since[k]); life = max(0.0, 1.0 - d/IMPACT_LIFE)
+        if life <= 0: continue
+        radius = BALL_R*(0.35 + 2.8*d/IMPACT_LIFE)
+        ring3 = contact[gi] + radius*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi])
+        ring2, z = F.PJ(ring3)
+        if np.min(z) <= 0.3 or not onscreen(ring2, 40): continue
+        col = np.minimum(255.0, GGL[gi]*0.70 + 85.0)*life**1.35
+        cv2.polylines(frame, [fx(ring2)], True, tup(col), max(1, int(round(2.5*S*life))), AA, SHIFT)
 
 def layer_bloom(F, frame):
     """Glow halo around lit blocks, tinted with each block's glow colour."""
@@ -100,30 +113,35 @@ def layer_shadows(F):
     m = cv2.resize(m, (W, H), interpolation=cv2.INTER_LINEAR)
     return cv2.LUT(m, SH_LUT)
 
-# ---------- trail: blue smoke and sparkles along the ball's last second, plus a halo around the ball ----------
-TR_N = int(1.2*FPS)
-TR_J = np.random.default_rng(5).uniform(-1, 1, (N_FRAMES, 3))      # fixed sparkle offsets, so they stay put in the world
+# ---------- trail: a tapered motion ribbon with a few short-lived sparks ----------
+TR_N = max(4, int(0.14*FPS))
+TR_J = np.random.default_rng(5).uniform(-1, 1, (N_FRAMES + 1, 3))  # fixed sparkle offsets, so they stay put in the world
 TRAIL_COL = np.array([70.0, 150.0, 255.0])
 
 def layer_trail(F, frame):
     for (path, _, _), (_, zB) in zip(BALLS, F.BS): trail_one(F, frame, path, zB)
 
 def trail_one(F, frame, ball, zB):
-    js = np.arange(0, min(TR_N, F.fi + 1), 2); idx = F.fi - js; age = js/TR_N
+    js = np.arange(min(TR_N, F.fi + 1)); idx = F.fi - js; age = js/TR_N
     q, _ = F.PJ(ball[idx]); padp = int(90*S)
     x0, x1 = max(0, int(q[:, 0].min()) - padp), min(W, int(q[:, 0].max()) + padp)
     y0, y1 = max(0, int(q[:, 1].min()) - padp), min(H, int(q[:, 1].max()) + padp)
     if x1 - x0 < 8 or y1 - y0 < 8: return
-    rp = FOCAL*BALL_R/zB
+    rp = FOCAL*BALL_R/max(zB, 0.3)
     sm = np.zeros(((y1 - y0 + 3)//4, (x1 - x0 + 3)//4, 3), np.uint8)
-    for (x, y), a in zip(q[::-1], age[::-1]):                      # oldest first, so the newest puff ends up on top
-        cv2.circle(sm, (int((x - x0)/4), int((y - y0)/4)), max(1, int(rp*(1.5 - 0.7*a)/4)),
-                   tup(TRAIL_COL*(1.0 if a == 0 else 0.70*(1 - a)**1.3)), -1, AA)
-    ov = cv2.resize(cv2.GaussianBlur(sm, (0, 0), 3.5*S), (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR)
-    keep = idx % 2 == 0
-    sp, _ = F.PJ(ball[idx[keep]] + TR_J[idx[keep]]*np.array([0.20, 0.0, 0.20]))
-    for (x, y), a, j in zip(sp, age[keep], TR_J[idx[keep], 1]):   # four-point sparkles that shrink as they age
-        r = (4.0 + 7.0*abs(j))*S*(1 - 0.7*a); c = tup(np.array([205.0, 228.0, 255.0])*(1 - a)); xi, yi = x - x0, y - y0
+    old_to_new = list(zip(q[::-1], age[::-1]))
+    for j in range(len(old_to_new)-1):
+        (xa, ya), aa = old_to_new[j]; (xb, yb), ab = old_to_new[j+1]
+        a = 0.5*(aa + ab); strength = (1.0-a)**1.7
+        width = max(1, int(round(2.0*rp*(0.10 + 0.56*(1.0-a)**1.35)/4.0)))
+        col = tup(TRAIL_COL*(0.06 + 0.42*strength))
+        cv2.line(sm, (int(round((xa-x0)/4)), int(round((ya-y0)/4))),
+                 (int(round((xb-x0)/4)), int(round((yb-y0)/4))), col, width, AA)
+    ov = cv2.resize(cv2.GaussianBlur(sm, (0, 0), max(0.6, 1.0*S)), (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR)
+    keep = (idx % 2 == 0) & (age < 0.24)
+    sp, _ = F.PJ(ball[idx[keep]] + TR_J[idx[keep]]*np.array([0.12, 0.0, 0.12]))
+    for (x, y), a, j in zip(sp, age[keep], TR_J[idx[keep], 1]):   # short-lived four-point sparks
+        r = (2.0 + 4.0*abs(j))*S*(1 - 0.7*a); c = tup(np.array([205.0, 228.0, 255.0])*(1 - a)); xi, yi = x - x0, y - y0
         cv2.line(ov, (int(xi - r), int(yi)), (int(xi + r), int(yi)), c, TH2, AA)
         cv2.line(ov, (int(xi), int(yi - r)), (int(xi), int(yi + r)), c, TH2, AA)
         cv2.circle(ov, (int(xi), int(yi)), max(1, int(r*0.3)), c, -1, AA)

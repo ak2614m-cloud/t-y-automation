@@ -90,9 +90,11 @@ def det_speaker(frame, F, gi, lit, hot, glow):          # speaker cone on the to
     if (F.C - pc[gi]) @ pb[gi] < 0:                     # front face is visible
         faces.insert(0, (pc[gi] - pb[gi]*(half[gi, 1] + 0.002), pa[gi], pn[gi],
                          0.78*min(half[gi, 0], half[gi, 2]), GGL[(gi + 2) % NP_]))
+    s = F.t - hit_t[gi]                                 # cone recoil: pushed in on the hit, springs back out past rest
+    kc = 1.0 - 0.16*np.sin(2*np.pi*s/0.13)*np.exp(-s/0.09) if lit and 0 <= s < 0.3 else 1.0
     for ctr, e1, e2, R, col in faces:
         disc(frame, F, ctr, e1, e2, R, tup(col) if lit else (62, 62, 70))
-        for k, c in CONE: disc(frame, F, ctr, e1, e2, R*k, c)
+        for k, c in CONE: disc(frame, F, ctr, e1, e2, R*k*(kc if k < 0.7 else 1.0), c)
 
 def det_keys(frame, F, gi, lit, hot, glow):             # one octave on the top: 7 white keys and 5 black keys at the back
     if not top_visible(F, gi): return

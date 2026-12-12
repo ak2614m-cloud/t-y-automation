@@ -30,7 +30,33 @@ subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", input_path, "-vn",
                 "-ac", "1", "-ar", "44100", "-acodec", "pcm_s16le", AUDIO], check=True)
 from scipy.io import wavfile
 _sr, _x = wavfile.read(AUDIO); dur_audio = len(_x)/_sr; del _x
+source_duration = dur_audio
 print(f"Extracted {AUDIO}  ({dur_audio:.2f} s)")
+# Some source containers put several seconds of encoder delay before the music.
+# Remove actual leading silence once, so the detector, animation and muxed track
+# all share the same zero point. Keep the threshold relative to the programme
+# peak so quiet but intentional intros are retained.
+_sr, _lead = wavfile.read(AUDIO)
+_mono_lead = _lead.astype(np.float32)
+if _mono_lead.ndim > 1: _mono_lead = _mono_lead.mean(axis=1)
+_peak = float(np.max(np.abs(_mono_lead))) if len(_mono_lead) else 0.0
+_hop = max(1, int(round(0.02*_sr)))
+_n = len(_mono_lead)//_hop
+_lead_samples = 0
+if _peak > 0 and _n:
+    _rms = np.sqrt(np.mean(_mono_lead[:_n*_hop].reshape(_n, _hop)**2, axis=1))
+    _active = np.where(_rms >= max(1.0, _peak*0.0018))[0]
+    if len(_active): _lead_samples = int(_active[0]*_hop)
+if _lead_samples:
+    wavfile.write(AUDIO, _sr, _lead[_lead_samples:])
+    print(f"Removed {_lead_samples/_sr:.3f} s of leading silence; audio now starts at 0.00 s")
+else:
+    print("Audio starts at 0.00 s")
+audio_origin = _lead_samples/_sr
+del _lead, _mono_lead
+_, _x = wavfile.read(AUDIO); content_duration = len(_x)/_sr; del _x
+dur_audio = source_duration
+print(f"Music content: {content_duration:.2f} s; keeping the original {dur_audio:.2f} s clip duration")
 # ===== CELL 3: Install + pick the track the ball reacts to (piano stem via Demucs) =====
 
 import sys, subprocess, numpy as np
@@ -50,6 +76,8 @@ if DETECT_ON in ("piano", "other"):
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", input_path, "-vn",
                         "-ac", "2", "-ar", "44100", "-acodec", "pcm_s16le", ST], check=True)
         _, w = wavfile.read(ST)
+        if audio_origin > 0:
+            w = w[min(len(w), int(round(audio_origin*44100))):]
         w = w.astype(np.float32)/32768.0
         if w.ndim == 1: w = np.stack([w, w], axis=1)
         wav = torch.from_numpy(np.ascontiguousarray(w.T))            # (2, samples)
@@ -103,7 +131,7 @@ MAG = np.log1p(200.0*np.abs(Z)).astype(np.float32); del Z
 ftimes = st[LAG:] - HOP/sr
 fr = sr/HOP
 
-def detect_notes(band=None):
+def detect_notes(band=None, sens=1.0):
     """Note times (s) in the whole spectrum, or only in band=(lo Hz, hi Hz); also the band's raw note strength."""
     wgt = np.where(freqs > 800, 1.5, 1.0).astype(np.float32); wgt[freqs < 150] = 0.25
     if band: wgt = wgt*((freqs >= band[0]) & (freqs < band[1]))
@@ -116,8 +144,8 @@ def detect_notes(band=None):
     env = flux/np.maximum(loc, 0.08)                   # loudness-normalised note strength
     avg = uniform_filter1d(env, 2*int(0.12*fr) + 1, mode='nearest')
     is_max = env == maximum_filter1d(env, 2*int(0.04*fr) + 1)
-    keep = np.where(is_max & (env > avg + 0.10/NOTE_SENSITIVITY))[0]   # every note; peaks closer than ~40 ms are one chord
-    return ftimes[keep].astype(float), raw
+    keep = np.where(is_max & (env > avg + 0.10/sens))[0]   # every note; peaks closer than ~40 ms are one chord
+    return ftimes[keep].astype(float), raw, env[keep]
 # ---------- 4b2. what is sounding: PANNs (AudioSet, 527 sounds) over the full mix, 100 frames per second ----------
 def sound_frames(path):
     """(frames x 527 scores, sound name -> column), or (None, {}) if the recogniser cannot run."""
@@ -154,11 +182,47 @@ def tune_ok(tk):
     ok = lvl_db[np.clip((tk*sr/HOP).astype(int), 0, len(lvl_db) - 1)] >= TUNE_DB
     if SND is not None:
         fi = np.clip((tk*100).astype(int), 0, len(SND) - 1)
-        ok &= (music[fi] >= TUNE_MUSIC) & (music[fi] >= talk[fi])
+        ok &= (music[fi] >= TUNE_MUSIC) & (music[fi] >= talk[fi])   # TUNE_MUSIC is set below, before the first call
     return ok
-tk, _ = detect_notes(); ok = tune_ok(tk)
-onsets = sorted(float(t) + SYNC_OFFSET for t in tk[ok])
+# ---------- 4b3b. auto settings: measured from this song unless settings.py pins a number ----------
+SONG_S = len(x)/sr
+if TUNE_MUSIC is None: TUNE_MUSIC = float(np.clip(0.5*np.median(music), 0.02, 0.10)) if SND is not None else 0.10
+for NOTE_SENSITIVITY in ([NOTE_SENSITIVITY] if NOTE_SENSITIVITY else (1.0, 1.6, 2.5)):
+    tk, _, tstr = detect_notes(sens=NOTE_SENSITIVITY); ok = tune_ok(tk)
+    if ok.sum() >= 1.5*SONG_S: break                   # quiet or sparse song: look harder until there are ~1.5 notes/s
 if not ok.all(): print(f"{int((~ok).sum())} of {len(ok)} notes fall where no tune plays, so rails carry the ball there.")
+tk, tstr = tk[ok], tstr[ok]
+RAW_RATE = len(tk)/SONG_S
+
+def thin_notes(tk, strength, rate):
+    """Strongest notes first; the smallest spacing that leaves at most `rate` notes per second (never below 40 ms)."""
+    from bisect import bisect_left, insort
+    order = np.argsort(-strength)
+    def pick(mg):
+        kept = []
+        for i in order:
+            j = bisect_left(kept, tk[i])
+            if (j == 0 or tk[i] - kept[j-1] >= mg) and (j == len(kept) or kept[j] - tk[i] >= mg): insort(kept, tk[i])
+        return kept
+    lo, hi = 0.04, 1.0
+    if len(pick(lo)) <= rate*SONG_S: return pick(lo), lo
+    for _ in range(18):
+        mid = 0.5*(lo + hi)
+        if len(pick(mid)) > rate*SONG_S: lo = mid
+        else: hi = mid
+    return pick(hi), hi
+_kept, MIN_GAP = thin_notes(tk, tstr, NOTE_RATE)
+onsets = sorted(max(0.0, float(t) + SYNC_OFFSET) for t in _kept)
+_g = np.diff(onsets); _g = _g[_g < 0.75]                # hops only (longer gaps become rails)
+GAP_TYP = float(np.median(_g)) if len(_g) else 0.3
+if TWO_BALL_MIN is None: TWO_BALL_MIN = float(np.clip(0.15*RAW_RATE/2.5, 0.15, 0.40))
+if GRAV is None: GRAV = float(np.clip(2*3.5*28.0/GAP_TYP**2, 2800, 1.8*2800))   # never floatier than the tuned 2800
+if VY_BOUNCE is None: VY_BOUNCE = 220.0*float(np.sqrt(GRAV/2800.0))
+if INSTR_HOLD is None: INSTR_HOLD = float(np.clip(12*GAP_TYP, 3.0, 6.0))   # about a phrase: no mid-phrase family flicker
+print(f"Auto settings: {RAW_RATE:.1f} notes/s found (sensitivity {NOTE_SENSITIVITY}) -> {len(onsets)/SONG_S:.1f} kept "
+      f"(min gap {MIN_GAP*1000:.0f} ms) | typical gap {GAP_TYP:.2f} s | GRAV {GRAV:.0f} VY {VY_BOUNCE:.0f} | "
+      f"TUNE_MUSIC {TUNE_MUSIC:.2f} | TWO_BALL_MIN {TWO_BALL_MIN:.2f} | INSTR_HOLD {INSTR_HOLD:.1f} s")
+assert all(b - a >= MIN_GAP - 1e-9 for a, b in zip(_kept, _kept[1:])) and len(onsets) <= max(len(tk), NOTE_RATE*SONG_S + 1)
 
 # ---------- 4b4. two hands? the pitches that start at each note decide one ball or two (low notes left, high notes right) ----------
 P_MIDI = np.arange(36, 97); P_F0 = 440*2**((P_MIDI - 69)/12); P_N = 8192; P_WIN = np.hanning(P_N)
@@ -183,13 +247,63 @@ def note_pitches(t):
             b = int(round(h*P_F0[j]/P_FB))
             if b < len(new): new[max(0, b - 2):b + 3] = 0
     return [m for m, _ in out]
+
+def write_hit_mix(source_path, output_path, events, duration, sample_rate=48000):
+    """Mix a short piano/chime voice at every planned physical block collision."""
+    from scipy.signal import resample_poly
+    sr0, src = wavfile.read(source_path)
+    if np.issubdtype(src.dtype, np.integer):
+        src = src.astype(np.float32)/float(np.iinfo(src.dtype).max)
+    else:
+        src = src.astype(np.float32)
+    if src.ndim == 1: src = np.repeat(src[:, None], 2, axis=1)
+    elif src.shape[1] > 2: src = src[:, :2]
+    if sr0 != sample_rate:
+        from math import gcd
+        g0 = gcd(sr0, sample_rate)
+        src = resample_poly(src, sample_rate//g0, sr0//g0, axis=0).astype(np.float32)
+    nout = max(1, int(round(duration*sample_rate)))
+    if len(src) < nout:
+        missing = nout-len(src)
+        if len(src):
+            repeats = int(np.ceil(missing/len(src)))
+            src = np.concatenate([src, np.tile(src, (repeats, 1))[:missing]], axis=0)
+        else:
+            src = np.zeros((nout, 2), np.float32)
+    else: src = src[:nout]
+    mix = src.copy()
+    life = min(0.95, max(0.5, duration))
+    scale = sample_rate
+    for t0, midi, pan in events:
+        i0 = int(round(t0*scale))
+        if i0 < 0 or i0 >= nout: continue
+        n = min(int(life*scale), nout-i0)
+        t = np.arange(n, dtype=np.float32)/sample_rate
+        f0 = 440.0*2.0**((float(midi)-69.0)/12.0)
+        env = (1.0 - np.exp(-t/0.003))*np.exp(-t/0.42)
+        # Inharmonic upper partials give the note a soft piano/chime attack.
+        voice = np.zeros(n, np.float32)
+        for ratio, amp, decay in ((1.0, 1.0, 1.0), (2.01, 0.42, 1.55),
+                                  (3.92, 0.19, 2.0), (6.14, 0.08, 2.6)):
+            voice += amp*np.sin(2*np.pi*f0*ratio*t)*np.exp(-t*decay)
+        voice = (voice*env*0.105).astype(np.float32)
+        p = float(np.clip(pan, -1.0, 1.0))
+        gains = (np.sqrt((1.0-p)*0.5), np.sqrt((1.0+p)*0.5))
+        mix[i0:i0+n, 0] += voice*gains[0]
+        mix[i0:i0+n, 1] += voice*gains[1]
+    peak = float(np.max(np.abs(mix))) if mix.size else 0.0
+    if peak > 0.98: mix *= 0.98/peak
+    wavfile.write(output_path, sample_rate, np.round(np.clip(mix, -1, 1)*32767).astype(np.int16))
+    return len(events)
+
 VOICES = None
+PITCH_EVENTS = [(float(t), note_pitches(float(t - SYNC_OFFSET))) for t in onsets]
 if len(onsets) >= 20:
-    _P = [note_pitches(t - SYNC_OFFSET) for t in onsets]
+    _P = [p for _, p in PITCH_EVENTS]
     _main = np.array([p[0] for p in _P]); SPLIT_MIDI = float(np.median(_main)); _low = _main < SPLIT_MIDI
     _two = np.array([any(abs(m - p[0]) >= 12 and ((m < SPLIT_MIDI) != (p[0] < SPLIT_MIDI)) for m in p[1:]) for p in _P])
     _on = np.array(onsets)
-    if _two.mean() >= TWO_BALL_MIN:
+    if _two.mean() >= TWO_BALL_MIN and A.two_balls:
         VOICES = (list(_on[_low | _two]), list(_on[~_low | _two]))
     print(f"Two-hand notes: {_two.mean():.0%} (split at MIDI {SPLIT_MIDI:.0f}) -> "
           + (f"two balls: {len(VOICES[0])} low notes left, {len(VOICES[1])} high notes right" if VOICES else "one ball"))
@@ -210,14 +324,18 @@ def find_sections(path):
     if n <= 4*h: return np.array([]), [0]
     sm = uniform_filter1d(bands, 2*h, axis=1, mode='nearest')
     d = np.zeros(n); d[h:n-h] = np.sqrt(((shape(sm[:, 2*h:]) - shape(sm[:, :n-2*h]))**2).mean(0))
-    cut = np.where((d > SECTION_DB) & (d == maximum_filter1d(d, 4*h + 1)))[0]
+    peak = (d == maximum_filter1d(d, 4*h + 1)) & (d > 0)
+    k = max(1, int(round(n*1024/sr_/15.0)))                       # auto: about one family change per 15 s, never on changes under 2 dB
+    thr = SECTION_DB or (max(2.0, float(np.sort(d[peak])[-k]) - 1e-6) if peak.sum() >= k else 2.0)
+    print(f"Section threshold: {thr:.1f} dB")
+    cut = np.where((d > thr) & peak)[0]
     reps, labs = [], []
     loud = bands.sum(0).mean()
     for i0, i1 in zip(np.r_[0, cut], np.r_[cut, n]):
         if bands[:, i0:i1].sum(0).mean() < 0.02*loud: labs.append(-1); continue   # near-silent: no sound of its own
         s = shape(bands[:, i0:i1].mean(1))
         dist = [float(np.sqrt(((s - r)**2).mean())) for r in reps]
-        if dist and min(dist) < SECTION_DB: labs.append(int(np.argmin(dist)))
+        if dist and min(dist) < thr: labs.append(int(np.argmin(dist)))
         else: reps.append(s); labs.append(len(reps) - 1)
     for i in range(len(labs) - 1, -1, -1):                       # a silent stretch takes the family that follows it
         if labs[i] < 0: labs[i] = labs[i + 1] if i + 1 < len(labs) else 0
@@ -229,10 +347,11 @@ def instrument_blocks(times):
     if SND is None: return [None]*len(times)
     fams = list(INSTRUMENT_BLOCKS)
     sc = np.stack([snd_score(INSTRUMENT_BLOCKS[f], 0.5) for f in fams], 1)
+    imin = INSTR_MIN or float(np.clip(0.5*np.percentile(sc.max(1), 90), 0.05, 0.20))   # auto: relative to this song's clear instrument moments
     out, cur, since = [], None, -1e9
     for t in times:
         s = sc[min(len(sc) - 1, max(0, int(t*100)))]; j = int(np.argmax(s))
-        want = fams[j] if s[j] >= INSTR_MIN else None
+        want = fams[j] if s[j] >= imin else None
         if want != cur and t - since >= INSTR_HOLD: cur, since = want, t
         out.append(cur)
     return out

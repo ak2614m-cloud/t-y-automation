@@ -48,7 +48,7 @@ def layer_wall(F):
     gys = np.exp(-(QY - bsq[0, 1]/4.0)**2/(2.0*SPOT_SIG**2)).astype(np.float32)
     bgq = (BG_BASE + BG_SPOT*np.outer(gys, gxs))[..., None]*BG_TINT
     if BG_CYCLE:                                        # wall colour drifts through the cycle; lighter towards the top-right
-        cols = np.float32(BG_CYCLE[1:]); u = F.t/BG_CYCLE[0] % len(cols); i = int(u); w = u - i; w = w*w*(3 - 2*w)
+        cols = np.float32(BG_CYCLE[1:]); u = F.t/LOOP_DURATION*len(cols); i = int(u) % len(cols); w = u - int(u); w = w*w*(3 - 2*w)
         ramp = 1.0 + BG_DIAG*(QX[None, :]/QW - QY[:, None]/QH)
         bgq = ((ramp + BG_SPOT/BG_BASE*np.outer(gys, gxs))[..., None]*(cols[i]*(1 - w) + cols[(i + 1) % len(cols)]*w)
                + 70.0*np.clip(ramp - 1.15, 0, None)[..., None])
@@ -86,23 +86,24 @@ def layer_tiles(F, frame):
     cv2.polylines(tm, list(fx(q).reshape(-1, 2, 2)), False, TILE_LIFT, TH2, AA, SHIFT)
     return cv2.add(frame, cv2.merge([tm, tm, tm]))
 
-def layer_watermark(F, frame, shade):
-    """Embossed text on the wall, darkened by the shadow over it."""
-    for (wx, wz) in wms:
-        if abs(wz - F.B[2]) > 9: continue
-        q, zq = F.PJ(np.array([[wx-WHW, WALL_Y, wz+WHH], [wx+WHW, WALL_Y, wz+WHH],
-                               [wx+WHW, WALL_Y, wz-WHH], [wx-WHW, WALL_Y, wz-WHH]]))
-        if (zq < 0.3).any(): continue
-        x0, x1 = max(0, int(np.floor(q[:, 0].min()))), min(W, int(np.ceil(q[:, 0].max())))
-        y0, y1 = max(0, int(np.floor(q[:, 1].min()))), min(H, int(np.ceil(q[:, 1].max())))
-        if x1 <= x0 or y1 <= y0: continue
-        Mh = cv2.getPerspectiveTransform(TEX_SRC, (q - [x0, y0]).astype(np.float32))
-        wp = cv2.warpPerspective(WM, Mh, (x1 - x0, y1 - y0), flags=cv2.INTER_LINEAR,
-                                 borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-        r, c = np.nonzero(wp[..., 3] > 0)              # only where the text/logo covers (texture is premultiplied: 0 elsewhere)
-        roi = frame[y0:y1, x0:x1]; a = wp[r, c, 3:4]
-        sf = shade[y0 + r, x0 + c, None].astype(np.float32)/255.0
-        roi[r, c] = np.clip(roi[r, c].astype(np.float32)*(1 - a) + wp[r, c, :3]*sf, 0, 255).astype(np.uint8)
+def layer_watermark(F, frame, shade=None):
+    """Screen-locked watermark above all scene geometry, so rails cannot cross its text."""
+    target_w = min(int(0.42*W), max(1, int(520*S)))
+    target_h = max(1, int(round(target_w*TH/TW)))
+    max_h = max(1, int(0.075*H))
+    if target_h > max_h:
+        target_w = max(1, int(target_w*max_h/target_h)); target_h = max_h
+    cx, cy = W*0.5, H*0.16
+    x0, y0 = int(round(cx-target_w/2)), int(round(cy-target_h/2))
+    x1, y1 = min(W, x0+target_w), min(H, y0+target_h)
+    if x0 < 0 or y0 < 0 or x1 <= x0 or y1 <= y0: return
+    dst = np.float32([[0, 0], [target_w, 0], [target_w, target_h], [0, target_h]])
+    Mh = cv2.getPerspectiveTransform(TEX_SRC, dst)
+    wp = cv2.warpPerspective(WM, Mh, (target_w, target_h), flags=cv2.INTER_LINEAR,
+                             borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    a = wp[..., 3:4]*0.62
+    roi = frame[y0:y1, x0:x1]
+    roi[:] = np.clip(roi.astype(np.float32)*(1.0-a) + wp[..., :3]*0.62, 0, 255).astype(np.uint8)
 
 def layer_badge(F, frame):
     """Section number in the top-left corner for the first seconds of each instrument section."""

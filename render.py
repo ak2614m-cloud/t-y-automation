@@ -15,8 +15,31 @@ from marble.fx import *
 
 # ---------- audio (original quality, same timeline as the analysed track) + encoder ----------
 AUDIO_ST = os.path.join(WORK, "audio_full.wav")
-subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", input_path, "-vn",
-                "-ar", "48000", "-acodec", "pcm_s16le", AUDIO_ST], check=True)
+_fallback_midi = (60, 62, 64, 67, 69, 72, 74, 76)
+_pitch_use = {}
+_hit_audio = []
+for _i, _pk in enumerate(planks):
+    _t = float(_pk["t"])
+    if not 0.0 <= _t < DUR: continue
+    _midi = None
+    if PITCH_EVENTS:
+        _ei = int(np.argmin([abs(_t - _e[0]) for _e in PITCH_EVENTS]))
+        _et, _notes = PITCH_EVENTS[_ei]
+        if _notes and abs(_t - _et) <= 0.08:
+            _slot = _pitch_use.get(_ei, 0)
+            _midi = int(_notes[min(_slot, len(_notes)-1)])
+            _pitch_use[_ei] = _slot + 1
+    if _midi is None: _midi = _fallback_midi[_i % len(_fallback_midi)]
+    _pan = float(np.clip(_pk["bp"][0]/2.4, -1.0, 1.0))
+    _hit_audio.append((_t, _midi, _pan))
+_n_hit_audio = write_hit_mix(MIX_AUDIO, AUDIO_ST, _hit_audio, LOOP_DURATION)
+print(f"Mixed {_n_hit_audio} collision notes into the audio bed")
+
+# ---------- loop point: a clean video cut; 30 ms audio fades at both ends so the replay does not click ----------
+_sr, _a = wavfile.read(AUDIO_ST); _a = _a.astype(np.float32)
+_k = min(len(_a)//4, int(0.03*_sr)); _ramp = np.linspace(0.0, 1.0, _k)[:, None]
+_a[:_k] *= _ramp; _a[-_k:] *= _ramp[::-1]
+wavfile.write(AUDIO_ST, _sr, np.round(_a).astype(np.int16))
 
 def pick_encoder():
     k = (W/1080)**2                                     # bitrate limits grow with the pixel count (4K = 4x of 1080)
@@ -43,7 +66,8 @@ cmd = (["ffmpeg", "-y", "-loglevel", "error",
 class _F: pass                                          # per-frame values shared by the layers
 
 def frame_state(fi):
-    F = _F(); F.fi, F.t = fi, fi/FPS
+    F = _F(); F.fi, F.raw_t = fi, fi/FPS
+    F.t = F.raw_t % LOOP_DURATION
     F.B, F.C, F.f = CTR[fi], cam[fi], fwd[fi]           # B = the ball (with two balls: the point between them)
     F.r, F.u = cam_axes(F.f, roll[fi])
     F.PJ = lambda X: proj(X, F.C, F.f, F.r, F.u)
@@ -53,7 +77,7 @@ def frame_state(fi):
     F.rsel = np.where((rz0 < F.B[2] + 6.5) & (rz1 > F.B[2] - 7.5))[0] if len(RL) else []
     F.since = since = F.t - hit_t[sel]
     F.is_lit = is_lit = aud[sel] & (since >= 0)         # block has been hit -> lit + light spill on
-    F.order = []; F.dust_k = []; F.rdraw = []
+    F.order = []; F.dust_k = []; F.impact_k = []; F.rdraw = []
     if len(sel):
         F.PC, ZC = F.PJ(corners[sel])
         lo, hi = F.PC.min(axis=1), F.PC.max(axis=1)
@@ -62,7 +86,8 @@ def frame_state(fi):
         F.dep = ZC.mean(axis=1)
         F.flash = np.where(is_lit & (since < 0.9), np.exp(-4.5*np.maximum(since, 0.0)), 0.0)
         F.gl = np.where(is_lit, np.maximum(np.clip(1 - 2.2*since, 0, 1), GLOW_HOLD), 0.0)   # bloom strength
-        if DUST: F.dust_k = np.where(is_lit & (since < DUST_LIFE))[0]
+        F.impact_k = np.where((since >= 0) & (since < DUST_LIFE))[0]
+        F.dust_k = F.impact_k
         F.order = [k for k in np.argsort(-F.dep) if okp[k]]
     return F
 
@@ -87,17 +112,18 @@ def render_frame(fi):
     frame = layer_wall(F)
     if WALL_TILES: frame = layer_tiles(F, frame)
     frame = cv2.multiply(frame, cv2.merge([shade, shade, shade]), scale=1.0/255.0)
-    if HAS_WM: layer_watermark(F, frame, shade)
     layer_rods(F, frame)
     layer_props(F, frame)
     if TRAIL: layer_trail(F, frame)
     layer_rails_back(F, frame)
     layer_blocks_and_ball(F, frame)
     layer_dust(F, frame)
+    layer_impact_rings(F, frame)
     layer_rails_front(F, frame)
     layer_bloom(F, frame)
     if BADGE and len(BLOCK_ORDER) > 1: layer_badge(F, frame)
     if DOF: frame = layer_dof(F, frame)
+    if HAS_WM: layer_watermark(F, frame)
     return frame.tobytes()
 
 # ---------- parallel render: one worker process per CPU core, frames written in order ----------
@@ -106,15 +132,18 @@ def _worker_init():
 
 if A.stills:                        # preview mode: a few PNG frames, no video
     for ts in A.stills.split(","):
-        im = np.frombuffer(render_frame(min(N_FRAMES - 1, int(float(ts)*FPS))), np.uint8).reshape(H, W, 3)
+        im = np.frombuffer(render_frame(min(N_FRAMES, max(0, int(round(float(ts)*FPS))))), np.uint8).reshape(H, W, 3)
         cv2.imwrite(f"{os.path.splitext(OUT)[0]}_{ts}.png", im[..., ::-1])
     sys.exit(0)
 
 N_WORKERS = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 2)   # cores this job may use
 BATCH = 8*N_WORKERS                 # frames in flight at once (keeps RAM use small and bounded)
 cv2.setNumThreads(0)
-if not hasattr(os, "fork"): sys.exit("ERROR: the full render needs Linux/macOS (fork); use --stills to preview here")
-pool = mp.get_context("fork").Pool(N_WORKERS, initializer=_worker_init)   # workers inherit all arrays above
+if hasattr(os, "fork"):
+    pool = mp.get_context("fork").Pool(N_WORKERS, initializer=_worker_init)   # workers inherit all arrays above
+else:                               # Windows has no fork: threads share the arrays; numpy/OpenCV release the GIL, so cores still help
+    from multiprocessing.pool import ThreadPool
+    pool = ThreadPool(N_WORKERS)
 proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
 print(f"Rendering with {N_WORKERS} worker processes")
 t0 = time.time()

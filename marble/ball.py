@@ -29,11 +29,11 @@ BUB_V = _brng.normal(size=(9, 3)); BUB_V /= np.linalg.norm(BUB_V, axis=1, keepdi
 BUB_C = np.cos(_brng.uniform(0.05, 0.13, 9))            # cosine of each bubble's angular radius
 SHEEN = np.exp(-((BXI + 0.30)/0.42)**2 - ((BYI - 0.42)/0.26)**2)*75          # swirl/rainbow: broad soft window reflection
 SW_K = ((0.45 + 0.75*bdiff)*(1 - 0.30*(1 - bzv)**3))[:, None]; SW_ADD = badd*1.3   # their light and shade (fixed: the light does not turn)
-SPR = np.zeros((bn, bn, 4), np.float32); SPR[..., 3] = balpha
-SPRf = SPR.reshape(-1, 4)
+SPR0 = np.zeros((bn, bn, 4), np.float32); SPR0[..., 3] = balpha
 c0 = np.array([bn/2 - 0.5, bn/2 - 0.5])
 
 def draw_ball(frame, fi, B, C, f_, r_, u_, zB, Rb, squash):
+    SPR = SPR0.copy(); SPRf = SPR.reshape(-1, 4)       # own sprite per call: render threads must not share it
     rp = FOCAL*BALL_R/zB
     bq, _ = proj(B[None], C, f_, r_, u_); bxs, bys = float(bq[0, 0]), float(bq[0, 1])
     q = NV @ (np.stack([r_, u_, -f_], 0) @ Rb)
@@ -95,9 +95,9 @@ def draw_ball(frame, fi, B, C, f_, r_, u_, zB, Rb, squash):
 
 # ---------- the ball's accumulated spin is the only frame-to-frame state: compute it up front ----------
 def spin(omega):
-    rb = np.empty((N_FRAMES, 3, 3)); Rb = np.eye(3)
-    for fi in range(N_FRAMES):
-        Rb = cv2.Rodrigues(np.asarray(omega[fi]/FPS, np.float64).reshape(3, 1))[0] @ Rb
+    rb = np.empty((N_FRAMES + 1, 3, 3)); Rb = np.eye(3); rb[0] = Rb
+    for fi in range(1, N_FRAMES + 1):
+        Rb = cv2.Rodrigues(np.asarray(omega[fi-1]/FPS, np.float64).reshape(3, 1))[0] @ Rb
         rb[fi] = Rb
     return rb
 RB_ALL = [spin(om) for _, om, _ in BALLS]             # one spin history per ball
