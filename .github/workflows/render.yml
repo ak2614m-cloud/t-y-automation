@@ -9,6 +9,8 @@ on:
       theme: { description: "(empty = random) | studio | pastel | neon | sunset | snow | cubes | dusk", default: "" }
       ball: { description: "ball look: (empty = theme default) | marble | glass | swirl | rainbow", default: "" }
       width: { description: "video width: 1080 (default, fastest) | 1440 | 2160 = 4K (about 4x slower, needs lots of RAM)", default: "1080" }
+      two_balls: { description: "true = allow a second ball for two-handed music", default: "false" }
+      watermark: { description: "text watermark (empty = default @gravitykeys)", default: "" }
 jobs:
   render:
     runs-on: ubuntu-latest
@@ -43,10 +45,23 @@ jobs:
         uses: actions/cache@v4
         with: { path: ~/panns_data, key: panns-cnn14-decisionlevelmax-v1 }
       - name: Render
+        env:
+          DETECT_ON: ${{ inputs.detect_on }}
+          THEME: ${{ inputs.theme }}
+          BALL: ${{ inputs.ball }}
+          WIDTH: ${{ inputs.width }}
+          TWO_BALLS: ${{ inputs.two_balls }}
+          WATERMARK: ${{ inputs.watermark }}
         run: |
-          echo "cores: $(nproc), RAM: $(free -m | awk 'NR==2{print $2}') MB, width: ${{ inputs.width || '1080' }}"
+          ARGS=(--detect-on "${DETECT_ON:-piano}" --width "${WIDTH:-1080}")
+          [ -n "$THEME" ] && ARGS+=(--theme "$THEME")
+          [ -n "$BALL" ] && ARGS+=(--ball "$BALL")
+          [ "$TWO_BALLS" = "true" ] && ARGS+=(--two-balls)
+          [ -n "$WATERMARK" ] && ARGS+=(--watermark "$WATERMARK")
+          [ -f logo.png ] && ARGS+=(--logo logo.png)
+          echo "cores: $(nproc), RAM: $(free -m | awk 'NR==2{print $2}') MB, args: ${ARGS[*]}"
           (while true; do sleep 15; echo "MEM $(free -m | awk 'NR==2{print "used="$3"MB avail="$7"MB"}')"; done) &
-          python render.py "$SRC_PATH" out.mp4 --detect-on "${{ inputs.detect_on }}" --theme "${{ inputs.theme }}" --ball "${{ inputs.ball }}" --width "${{ inputs.width || '1080' }}" --logo "$([ -f logo.png ] && echo logo.png)"
+          python render.py "$SRC_PATH" out.mp4 "${ARGS[@]}"
       - uses: actions/upload-artifact@v4
         with: { name: video, path: out.mp4, retention-days: 3 }
       - name: Notify n8n
