@@ -8,38 +8,102 @@ SPILL_SX, SPILL_SY = SPILL_SIG[0]*S, SPILL_SIG[1]*S # light-spill radius around 
 SH_LUT = np.round(255.0*(1.0 - SHADOW_K*np.arange(256)/255.0)).astype(np.uint8)
 QX = np.arange(QW, dtype=np.float32); QY = np.arange(QH, dtype=np.float32)
 
-# ---------- 3D watermark texture (dim emboss, toned for the dark wall) ----------
-HAS_WM = bool(WATERMARK.strip() or A.logo)
-WM_OPACITY = 0.62                                   # watermark strength (1.0 = full emboss, lower = more subtle)
-if A.logo:                                              # your own logo image replaces the text watermark
+# ---------- wall decoration: embossed handle, neon sign, emblem, equaliser sticker, or your own images ----------
+# Each entry: tex = RGBA (colour already multiplied by alpha), hw = half width on the wall (m), op = strength, lit = glows (ignores shadows)
+def _font(px):
+    try: return ImageFont.truetype(os.path.join(matplotlib.get_data_path(), "fonts/ttf/DejaVuSans-Bold.ttf"), px)
+    except Exception: return ImageFont.load_default()
+def _txt(text, px, fill, pad=40, dx=0, dy=0):
+    f = _font(px); l, tp, rg, bt = f.getbbox(text)
+    im = Image.new("RGBA", ((rg - l) + 2*pad, (bt - tp) + 2*pad), (0, 0, 0, 0))
+    ImageDraw.Draw(im).text((pad - l + dx, pad - tp + dy), text, font=f, fill=fill)
+    return im
+def _glow(im, col, r=14):                               # coloured halo behind a shape: what makes it read as a light
+    al = im.split()[3]; halo = Image.new("RGBA", im.size, tuple(col) + (0,))
+    halo.putalpha(al.filter(ImageFilter.GaussianBlur(r)).point(lambda v: min(255, int(v*1.6))))
+    tight = Image.new("RGBA", im.size, tuple(col) + (0,)); tight.putalpha(al.filter(ImageFilter.GaussianBlur(r/3)))
+    return Image.alpha_composite(Image.alpha_composite(halo, tight), im)
+def _entry(im, hw, op=1.0, lit=False, side=0.0):         # side: 0 = behind the path, 1 = off to one side (alternating left / right)
+    t = np.asarray(im.convert("RGBA")).astype(np.float32)/255.0; t[..., :3] *= t[..., 3:4]*255.0
+    return dict(tex=t, hw=hw, op=op, lit=lit, side=side, src=np.float32([[0, 0], [t.shape[1], 0], [t.shape[1], t.shape[0]], [0, t.shape[0]]]))
+_DC = [tuple(int(v) for v in c) for c in (GLOW_COLS or [(0, 225, 255), (255, 60, 200), (255, 215, 50)])]
+DECOR = []
+_name = WATERMARK.strip()
+if A.logo:                                              # your own logo takes the place of the embossed handle
     _lg = cv2.imread(A.logo, cv2.IMREAD_UNCHANGED)
     if _lg is None: sys.exit(f"ERROR: cannot read the logo image '{A.logo}'")
     if _lg.ndim == 2: _lg = cv2.cvtColor(_lg, cv2.COLOR_GRAY2BGRA)
     elif _lg.shape[2] == 3: _lg = cv2.cvtColor(_lg, cv2.COLOR_BGR2BGRA)
-    WM = _lg[..., [2, 1, 0, 3]].astype(np.float32)/255.0
-    WM[..., :3] *= WM[..., 3:4]*255.0
-    TH, TW = WM.shape[:2]
-    TEX_SRC = np.float32([[0, 0], [TW, 0], [TW, TH], [0, TH]])
-    WHW = wm_width*0.28; WHH = WHW*TH/TW
-elif HAS_WM:
-    try:
-        font = ImageFont.truetype(os.path.join(matplotlib.get_data_path(), "fonts/ttf/DejaVuSans-Bold.ttf"), 80)
-    except Exception:
-        font = ImageFont.load_default()
-    l, tp, rg, bt = font.getbbox(WATERMARK)
-    pad = 30; TW, TH = (rg - l) + 2*pad, (bt - tp) + 2*pad
-    def txt(fill, dx=0, dy=0):
-        im = Image.new("RGBA", (TW, TH), (0, 0, 0, 0))
-        ImageDraw.Draw(im).text((pad - l + dx, pad - tp + dy), WATERMARK, font=font, fill=fill)
-        return im
-    tex = txt((8, 9, 14, 150), 0, 8).filter(ImageFilter.GaussianBlur(6))
-    for k in range(4, 0, -1):
-        tex = Image.alpha_composite(tex, txt((52, 55, 70, 255), k, int(round(k*1.5))))
-    tex = Image.alpha_composite(tex, txt((120, 124, 140, 255)))
-    WM = np.asarray(tex).astype(np.float32)/255.0
-    WM[..., :3] *= WM[..., 3:4]*255.0
-    TEX_SRC = np.float32([[0, 0], [TW, 0], [TW, TH], [0, TH]])
-    WHW = wm_width/2; WHH = WHW*TH/TW
+    DECOR.append(_entry(Image.fromarray(_lg[..., [2, 1, 0, 3]]), wm_width*0.28, 0.62))
+elif _name:                                             # the handle, embossed into the wall
+    tex = _txt(_name, 80, (8, 9, 14, 150), 30, 0, 8).filter(ImageFilter.GaussianBlur(6))
+    for k in range(4, 0, -1): tex = Image.alpha_composite(tex, _txt(_name, 80, (52, 55, 70, 255), 30, k, int(round(k*1.5))))
+    DECOR.append(_entry(Image.alpha_composite(tex, _txt(_name, 80, (120, 124, 140, 255), 30)), wm_width/2, 0.62))
+if os.path.isdir(A.decor):                              # your own artwork, in file-name order
+    for _f in sorted(glob.glob(os.path.join(A.decor, "*"))):
+        _im = cv2.imread(_f, cv2.IMREAD_UNCHANGED)
+        if _im is None: continue
+        if _im.ndim == 2: _im = cv2.cvtColor(_im, cv2.COLOR_GRAY2BGRA)
+        elif _im.shape[2] == 3: _im = cv2.cvtColor(_im, cv2.COLOR_BGR2BGRA)
+        DECOR.append(_entry(Image.fromarray(_im[..., [2, 1, 0, 3]]), wm_width*0.30))
+    if len(DECOR) < 2: sys.exit(f"ERROR: no readable images in the decoration folder '{A.decor}'")
+elif A.decor not in ("", "none"): sys.exit(f"ERROR: --decor must be a folder of images, 'none', or empty (got '{A.decor}')")
+elif A.decor == "":
+    c1, c2, c3 = _DC[0], _DC[1 % len(_DC)], _DC[2 % len(_DC)]; WH = (245, 246, 252, 255)
+    def canvas(w, h): im = Image.new("RGBA", (w, h), (0, 0, 0, 0)); return im, ImageDraw.Draw(im)
+    def note(d, x, y, k=1.0, fill=WH):                 # one music note: head, stem, flag
+        d.ellipse((x - 30*k, y - 22*k, x + 30*k, y + 22*k), fill=fill); d.rectangle((x + 18*k, y - 150*k, x + 30*k, y), fill=fill)
+        d.polygon([(x + 30*k, y - 150*k), (x + 88*k, y - 118*k), (x + 88*k, y - 80*k), (x + 30*k, y - 110*k)], fill=fill)
+    def poly(n, r, col, rot=-90.0, w=16):               # neon outline of a regular shape
+        im, d = canvas(420, 420); p = [(210 + r*np.cos(np.radians(rot + 360*i/n)), 210 + r*np.sin(np.radians(rot + 360*i/n))) for i in range(n)]
+        d.line(p + p[:2], fill=col + (255,), width=w, joint="curve"); d.line(p + p[:2], fill=(255, 255, 255, 235), width=w//3, joint="curve")
+        return _glow(im, col, 14)
+    small = wm_width*0.17
+    em, d = canvas(520, 520)                            # round emblem: two-colour ring, dark face, music note
+    d.ellipse((60, 60, 460, 460), fill=(16, 17, 24, 235), outline=c1 + (255,), width=20); d.arc((60, 60, 460, 460), 20, 200, fill=c2 + (255,), width=20)
+    note(d, 250, 326)
+    n1, d = canvas(300, 340); note(d, 120, 270, 1.25)   # single note, and a beamed pair
+    n2, d = canvas(420, 340); note(d, 110, 280, 1.0); note(d, 280, 250, 1.0); d.polygon([(128, 130), (310, 100), (310, 140), (128, 170)], fill=WH)
+    vy, d = canvas(520, 520)                            # vinyl record
+    d.ellipse((40, 40, 480, 480), fill=(14, 14, 18, 255), outline=(70, 72, 82, 255), width=4)
+    for r in range(110, 215, 14): d.ellipse((260 - r, 260 - r, 260 + r, 260 + r), outline=(44, 46, 54, 255), width=2)
+    d.pieslice((40, 40, 480, 480), 200, 228, fill=(60, 62, 72, 150)); d.pieslice((40, 40, 480, 480), 20, 48, fill=(60, 62, 72, 150))
+    d.ellipse((180, 180, 340, 340), fill=c2 + (255,)); d.ellipse((248, 248, 272, 272), fill=(14, 14, 18, 255))
+    wv, d = canvas(720, 300)                            # sound wave
+    xs = np.linspace(40, 680, 220); ys = 150 - 100*np.sin((xs - 40)/640*np.pi)**2*np.sin((xs - 40)/640*np.pi*9)
+    d.line(list(zip(xs, ys)), fill=c1 + (255,), width=14, joint="curve"); d.line(list(zip(xs, ys)), fill=(255, 255, 255, 235), width=5, joint="curve")
+    ky, d = canvas(640, 300)                            # one octave of piano keys on a plate
+    d.rounded_rectangle((20, 30, 620, 270), 18, fill=(24, 25, 32, 255))
+    for i in range(7): d.rounded_rectangle((38 + i*82, 48, 38 + i*82 + 74, 252), 8, fill=(238, 238, 242, 255))
+    for i in (0, 1, 3, 4, 5): d.rounded_rectangle((38 + i*82 + 54, 48, 38 + i*82 + 102, 170), 6, fill=(20, 20, 26, 255))
+    eq, d = canvas(560, 300)                            # equaliser bars
+    for i, h in enumerate((0.35, 0.6, 0.9, 0.55, 0.75, 1.0, 0.65, 0.85, 0.45, 0.7, 0.3)):
+        x = 50 + i*43; d.rounded_rectangle((x, 250 - int(190*h), x + 26, 250), 8, fill=(c3, c1, c2)[i % 3] + (255,))
+    sign = [_entry(_glow(_txt(_name.lstrip("@").upper(), 96, (255, 255, 255, 255), 60), c2, 16), wm_width*0.46, 1.0, True)] if _name else []
+    DECOR += [_entry(_glow(n1, c1, 14), small*0.8, 1.0, True, 1), _entry(_glow(em, c1, 16), wm_width*0.20, 1.0, True),
+              _entry(poly(3, 150, c2), small, 1.0, True, 1), _entry(vy, wm_width*0.17, 1.0, False, 1), *sign,
+              _entry(_glow(wv, c1, 12), wm_width*0.26, 1.0, True, 1), _entry(_glow(n2, c3, 14), small, 1.0, True, 1),
+              _entry(_glow(eq, c3, 12), wm_width*0.24, 0.95, True), _entry(poly(40, 150, c3), small, 1.0, True, 1),
+              _entry(ky, wm_width*0.20, 1.0, False, 1), _entry(poly(5, 150, c1), small, 1.0, True, 1)]
+HAS_WM = bool(DECOR)
+if WALL_GRAIN:                                          # surface texture: fine grain + soft blotches, repeating every GTS pixels
+    GTS = int(round(1024*S)); _g = np.random.default_rng(3)
+    def _noise(sig):
+        n = cv2.GaussianBlur(np.tile(_g.standard_normal((GTS, GTS)).astype(np.float32), (3, 3)), (0, 0), sig)[GTS:2*GTS, GTS:2*GTS]
+        return n/n.std()
+    _t = 128.0*(1.0 + WALL_GRAIN*(0.07*_noise(0.8*S) + 0.05*_noise(4.0*S) + 0.07*_noise(60.0*S)))
+    _k, _w = GTS//2, max(1, int(round(3*S)))            # wall panels: a seam every half repeat, staggered like brickwork, a rivet in each corner
+    for _r in (0, _k):
+        _t[_r:_r + _w] *= 0.48; _t[_r + _w:_r + 2*_w] *= 1.14
+        for _c in ((0, _k) if _r == 0 else (_k//2, _k//2 + _k)):
+            _t[_r:_r + _k, _c:_c + _w] *= 0.48; _t[_r:_r + _k, _c + _w:_c + 2*_w] *= 1.14
+            for _dy, _dx in ((5, 5), (5, -5), (-5, 5), (-5, -5)):
+                cv2.circle(_t, ((_c + int(_dx*4*S)) % GTS, (_r + int(_dy*4*S)) % GTS), max(2, int(4*S)), 96.0, -1, cv2.LINE_AA)
+    GRAIN = np.tile(np.clip(_t, 0, 255).astype(np.uint8), (6, 4))   # enough repeats to cover the whole view
+    G_PX = FOCAL/(CAM_D + WALL_Y); G_KZ, G_SH = 1.0, 0.0                # wall pixels per metre
+    if LOOP_D is not None:                              # looped: a whole number of texture repeats per loop
+        G_KZ = max(1, round(-G_PX*LOOP_D[2]/GTS))*GTS/(-G_PX*LOOP_D[2]); G_SH = LOOP_D[0]/LOOP_D[2]
+    VIG = (1.0 - 0.22*WALL_GRAIN*np.clip(((QX[None, :]/QW - 0.5)**2 + (QY[:, None]/QH - 0.5)**2)/0.5, 0, 1))[..., None].astype(np.float32)
 
 def layer_wall(F):
     """Wall gradient with the spotlight that follows the ball, plus coloured light spill behind lit blocks."""
@@ -66,7 +130,15 @@ def layer_wall(F):
             wcol = (GGL[sel[lk]]*(0.22 + 0.44*np.exp(-3.0*since[lk]))[:, None]*SPILL_GAIN).astype(np.float32)
             spill = np.stack([(GYs*wcol[:, c:c+1]).T @ GXs for c in range(3)], axis=-1)
             bgq = bgq + 128.0*(1.0 - np.exp(-spill/128.0))           # V5 soft clamp
-    return cv2.resize(np.clip(bgq, 0, 255).astype(np.uint8), (W, H), interpolation=cv2.INTER_LINEAR)
+    if not WALL_GRAIN: return cv2.resize(np.clip(bgq, 0, 255).astype(np.uint8), (W, H), interpolation=cv2.INTER_LINEAR)
+    out = cv2.resize(np.clip(bgq*VIG, 0, 255).astype(np.uint8), (W, H), interpolation=cv2.INTER_LINEAR)
+    Cw = F.C + F.f*((WALL_Y - F.C[1])/F.f[1])           # the wall point the camera looks at
+    P4 = Cw + np.array([[-3.5, 0, 5.0], [3.5, 0, 5.0], [3.5, 0, -7.0], [-3.5, 0, -7.0]])   # a wall rectangle that covers the view
+    u, v = G_PX*(P4[:, 0] - G_SH*P4[:, 2]), -G_PX*G_KZ*P4[:, 2]
+    u, v = u - np.floor(u.min()/GTS)*GTS, v - np.floor(v.min()/GTS)*GTS      # same texture, moved by whole repeats into the tiled image
+    Mh = cv2.getPerspectiveTransform(np.float32(np.stack([u, v], 1)), np.float32(F.PJ(P4)[0]))
+    g = cv2.warpPerspective(GRAIN, Mh, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    return cv2.multiply(out, cv2.merge([g, g, g]), scale=1.0/128.0)
 
 def layer_tiles(F, frame):
     """Faint tile lines, slightly lighter than the wall."""
@@ -76,7 +148,7 @@ def layer_tiles(F, frame):
     xa, xb = Cw[0] - 3.2, Cw[0] + 3.2
     jj = np.arange(int(np.floor(xa/TILE_W)) - 1, int(np.ceil(xb/TILE_W)) + 1)
     KK, JJ = np.meshgrid(kk, jj, indexing='ij')
-    xv = ((JJ + TILE[2]*(KK % 2))*TILE_W).ravel(); zv = (KK*TILE_H).ravel().astype(np.float64)
+    zv = (KK*TILE_H).ravel().astype(np.float64); xv = ((JJ + TILE[2]*(KK % 2))*TILE_W).ravel() + TILE_SH*zv
     wy = np.full(len(xv), WALL_Y)
     ver = np.stack([np.stack([xv, wy, zv], 1), np.stack([xv, wy, zv + TILE_H], 1)], 1)
     zh = kk*TILE_H; hy = np.full(len(kk), WALL_Y)
@@ -88,25 +160,27 @@ def layer_tiles(F, frame):
     return cv2.add(frame, cv2.merge([tm, tm, tm]))
 
 def layer_watermark(F, frame, shade=None):
-    """Draw embossed watermarks at fixed world positions on the wall."""
-    for wx, wz in wms:
+    """Draw the wall decorations at their fixed spots, in turn."""
+    for i, (wx, wz) in enumerate(wms):
         if abs(wz - F.B[2]) > 9: continue
-        q, zq = F.PJ(np.array([[wx-WHW, WALL_Y, wz+WHH], [wx+WHW, WALL_Y, wz+WHH],
-                               [wx+WHW, WALL_Y, wz-WHH], [wx-WHW, WALL_Y, wz-WHH]]))
+        k = i % WM_N; d = DECOR[k % len(DECOR)]; hw = d["hw"]; hh = hw*d["tex"].shape[0]/d["tex"].shape[1]
+        wx = wx + d["side"]*(0.42*wm_width - hw)*(1 if k % 2 else -1)
+        q, zq = F.PJ(np.array([[wx-hw, WALL_Y, wz+hh], [wx+hw, WALL_Y, wz+hh],
+                               [wx+hw, WALL_Y, wz-hh], [wx-hw, WALL_Y, wz-hh]]))
         if (zq < 0.3).any(): continue
         x0, x1 = max(0, int(np.floor(q[:, 0].min()))), min(W, int(np.ceil(q[:, 0].max())))
         y0, y1 = max(0, int(np.floor(q[:, 1].min()))), min(H, int(np.ceil(q[:, 1].max())))
         if x1 <= x0 or y1 <= y0: continue
-        Mh = cv2.getPerspectiveTransform(TEX_SRC, (q - [x0, y0]).astype(np.float32))
-        wp = cv2.warpPerspective(WM, Mh, (x1 - x0, y1 - y0), flags=cv2.INTER_LINEAR,
+        Mh = cv2.getPerspectiveTransform(d["src"], (q - [x0, y0]).astype(np.float32))
+        wp = cv2.warpPerspective(d["tex"], Mh, (x1 - x0, y1 - y0), flags=cv2.INTER_LINEAR,
                                  borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         r, c = np.nonzero(wp[..., 3] > 0)
         if not len(r): continue
         roi = frame[y0:y1, x0:x1]
-        a = wp[r, c, 3:4]*WM_OPACITY
-        sf = (shade[y0 + r, x0 + c, None].astype(np.float32)/255.0) if shade is not None else 1.0
+        a = wp[r, c, 3:4]*d["op"]
+        sf = (shade[y0 + r, x0 + c, None].astype(np.float32)/255.0) if shade is not None and not d["lit"] else 1.0
         roi[r, c] = np.clip(roi[r, c].astype(np.float32)*(1 - a) +
-                            wp[r, c, :3]*WM_OPACITY*sf, 0, 255).astype(np.uint8)
+                            wp[r, c, :3]*d["op"]*sf, 0, 255).astype(np.uint8)
 
 def layer_badge(F, frame):
     """Section number in the top-left corner for the first seconds of each instrument section."""

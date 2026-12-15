@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Marble-ball physics video renderer (CPU/GPU).
-Usage: python render.py SOURCE out.mp4 [--detect-on piano|other|mix] [--width 1080] [--fps 60] [--watermark TEXT]
+Usage: python render.py SOURCE out.mp4 [--detect-on auto|piano|guitar|other|bass|drums|vocals|mix] [--theme metal|...] [--width 1080] [--fps 60] [--watermark TEXT]
 SOURCE = local audio/video file, or a public video URL (Facebook etc., via yt-dlp)."""
 # Components live in marble/: settings (look tables), audio, planner, common, wall, blocks, ball, rails, props, fx.
 import os
@@ -32,7 +32,7 @@ for _i, _pk in enumerate(planks):
     if _midi is None: _midi = _fallback_midi[_i % len(_fallback_midi)]
     _pan = float(np.clip(_pk["bp"][0]/2.4, -1.0, 1.0))
     _hit_audio.append((_t, _midi, _pan))
-_n_hit_audio = write_hit_mix(MIX_AUDIO, AUDIO_ST, _hit_audio, LOOP_DURATION)
+_n_hit_audio = write_hit_mix(FINAL_AUDIO, AUDIO_ST, _hit_audio, LOOP_DURATION)
 print(f"Mixed {_n_hit_audio} collision notes into the audio bed")
 
 # ---------- loop point: a clean video cut; 30 ms audio fades at both ends so the replay does not click ----------
@@ -50,8 +50,8 @@ def pick_encoder():
         if subprocess.run(test, capture_output=True, timeout=60).returncode == 0: return nv, "GPU (NVENC)"
     except Exception:
         pass
-    return ["-c:v", "libx264", "-preset", "superfast", "-crf", "19", "-profile:v", "high",
-            "-maxrate", f"{14*k:.0f}M", "-bufsize", f"{28*k:.0f}M"], "CPU (x264)"
+    return ["-c:v", "libx264", "-preset", "fast", "-crf", "17", "-profile:v", "high",
+            "-maxrate", f"{20*k:.0f}M", "-bufsize", f"{40*k:.0f}M"], "CPU (x264)"
 enc, enc_name = pick_encoder()
 print("Encoder:", enc_name)
 
@@ -67,7 +67,7 @@ class _F: pass                                          # per-frame values share
 
 def frame_state(fi):
     F = _F(); F.fi, F.raw_t = fi, fi/FPS
-    F.t = F.raw_t % LOOP_DURATION
+    F.t = min(F.raw_t, LOOP_DURATION)                   # frame N_FRAMES (stills only) is the loop point itself
     F.B, F.C, F.f = CTR[fi], cam[fi], fwd[fi]           # B = the ball (with two balls: the point between them)
     F.r, F.u = cam_axes(F.f, roll[fi])
     F.PJ = lambda X: proj(X, F.C, F.f, F.r, F.u)
@@ -118,8 +118,8 @@ def render_frame(fi):
     if TRAIL: layer_trail(F, frame)
     layer_rails_back(F, frame)
     layer_blocks_and_ball(F, frame)
-    layer_dust(F, frame)
-    layer_impact_rings(F, frame)
+    if DUST: layer_dust(F, frame)
+    if DUST: layer_impact_rings(F, frame)
     layer_rails_front(F, frame)
     layer_bloom(F, frame)
     if BADGE and len(BLOCK_ORDER) > 1: layer_badge(F, frame)

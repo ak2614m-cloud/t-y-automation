@@ -20,6 +20,10 @@ OUT  = os.path.abspath(A.output)
 S    = W/1080.0
 BGc  = np.array([206, 210, 224], np.float32)        # only used for the marble's rim reflection now
 TILE_W, TILE_H = TILE[0], TILE[1]
+TILE_SH = 0.0                                       # sideways drift of the tile rows per metre of height
+if LOOP_D is not None:                              # looped: the tile grid repeats exactly one loop lower
+    TILE_H = -LOOP_D[2]/(2*max(1, round(-LOOP_D[2]/(2*TILE_H))))
+    TILE_SH = (LOOP_D[0] - round(LOOP_D[0]/TILE_W)*TILE_W)/LOOP_D[2]
 TILE_LIFT = 8                                       # how much lighter the tile lines are than the wall
 PPX, PPY = W/2.0, 0.45*H
 SUNv = np.array(SUN); SUNv /= np.linalg.norm(SUNv)
@@ -67,11 +71,12 @@ GRAD_PALETTE = np.array([
     [(255, 210,  45), (230, 145,  30), (255, 220,  60)],   # sunburst gold -> topaz
     [(110, 230,  95), ( 45, 180, 155), (130, 245, 115)],   # mint emerald -> teal
 ], np.float32)
-pal_i = np.arange(NP_) % len(GRAD_PALETTE)                 # same cycling order as V5
+SRC = np.array([p.get("src", i) for i, p in enumerate(planks)])   # loop copies take the colours of the block they repeat
+pal_i = SRC % len(GRAD_PALETTE)                            # same cycling order as V5
 GC1, GC2, GGL = GRAD_PALETTE[pal_i, 0], GRAD_PALETTE[pal_i, 1], GRAD_PALETTE[pal_i, 2]
 for _i, _p in enumerate(planks):                           # block families with their own colours override the glow
     _cols = GLOW_COLS or BLOCKS[_p["style"]].get("cols")
-    if _cols: GGL[_i] = _cols[_i % len(_cols)]
+    if _cols: GGL[_i] = _cols[SRC[_i] % len(_cols)]
 
 def f3(*v): return np.array(v, np.float32)
 def tup(c): return tuple(float(v) for v in c)

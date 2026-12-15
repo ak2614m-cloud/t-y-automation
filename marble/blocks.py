@@ -25,9 +25,10 @@ def plank_style(gi, is_lit, fl):
     )
 
 # ===== BLOCK FAMILIES: 3D shape + details of every non-classic block (see BLOCKS at the top) =====
+ANG48 = np.linspace(0, 2*np.pi, 48, endpoint=False)     # discs: fine enough to stay round in close-up
 def outline(shape, hL, hD):
     """Top-face outline, counter-clockwise, in units of the half length / half depth."""
-    if shape == "disc": return np.stack([np.cos(ang), np.sin(ang)], 1)
+    if shape == "disc": return np.stack([np.cos(ANG48), np.sin(ANG48)], 1)
     if shape == "hex":
         k = min(0.45, hD/hL); return np.array([(-1, 0), (-1+k, -1), (1-k, -1), (1, 0), (1-k, 1), (-1+k, 1)])
     if shape == "chamfer":
@@ -89,7 +90,7 @@ def det_speaker(frame, F, gi, lit, hot, glow):          # speaker cone on the to
     faces = [(ctr, pa[gi], pb[gi], 0.78*min(half[gi, 0], half[gi, 1]), hot)]
     if (F.C - pc[gi]) @ pb[gi] < 0:                     # front face is visible
         faces.insert(0, (pc[gi] - pb[gi]*(half[gi, 1] + 0.002), pa[gi], pn[gi],
-                         0.78*min(half[gi, 0], half[gi, 2]), GGL[(gi + 2) % NP_]))
+                         0.78*min(half[gi, 0], half[gi, 2]), GGL[(SRC[gi] + 2) % NP_]))
     s = F.t - hit_t[gi]                                 # cone recoil: pushed in on the hit, springs back out past rest
     kc = 1.0 - 0.16*np.sin(2*np.pi*s/0.13)*np.exp(-s/0.09) if lit and 0 <= s < 0.3 else 1.0
     for ctr, e1, e2, R, col in faces:
@@ -114,22 +115,34 @@ def draw_block(frame, F, gi, lit, fl):
     """One block of a BLOCKS family: shaded sides, top face, then whatever lights up when it is hit."""
     m = MESH[gi]; st = m["st"]; K = len(m["top"])
     q, _ = F.PJ(np.vstack([m["top"], m["bot"]])); qt, qb = q[:K], q[K:]
-    bd = st["bodies"][gi % len(st["bodies"])] if "bodies" in st else st["body"]
+    bd = st["bodies"][SRC[gi] % len(st["bodies"])] if "bodies" in st else st["body"]
     b1, b2 = f3(*bd[0]), f3(*bd[1])
     glow = GGL[gi]; hot = np.minimum(255, glow + 40 + 110*fl)
     mode = st["lit"] if lit else ""
-    cap = GGL[(gi + 2) % NP_]                                           # second colour for the capsule end cap
+    cap = GGL[(SRC[gi] + 2) % NP_]                                      # second colour for the capsule end cap
+    chrome = st["lit"] == "chrome"
+    if chrome:                                                          # mirror rim: each side shows the studio around it (bright and dark bands)
+        v = m["sc"] - F.C; v /= np.linalg.norm(v, axis=1, keepdims=True)
+        rf = v - 2*(v*m["sn"]).sum(1, keepdims=True)*m["sn"]
+        CH = 46 + 200*np.clip(0.5 + 0.5*np.sin(2.2*np.arctan2(rf[:, 0], -rf[:, 1]) + 0.7) + 0.30*rf[:, 2], 0, 1)**1.3
     for j in np.nonzero(np.einsum('kj,kj->k', m["sn"], F.C - m["sc"]) > 0)[0]:
         j2 = (j + 1) % K
         sh = 0.50 + 0.50*max(0.0, float(m["sn"][j] @ LIGHT))
         c1, c2 = b1*sh, b2*sh
-        if mode == "rim": c1, c2 = hot, glow
+        if chrome: c1, c2 = f3(CH[j], CH[j], CH[j]*1.03), f3(CH[j], CH[j], CH[j]*1.03)*0.55 + 8
+        elif mode == "rim": c1, c2 = hot, glow
         elif mode == "both": c1 = c2 = np.minimum(255, glow*0.35 + 175 + 40*fl)    # white-hot rim
         elif mode == "panel" and m["sn"][j] @ pa[gi] < -0.5: c1, c2 = np.minimum(255, cap + 60), cap
         grad_face(frame, np.array([qt[j], qt[j2], qb[j2], qb[j]]), c1, c2, None, 0.0)
     if not top_visible(F, gi):                                          # seen from below
         grad_face(frame, qb, b2*0.5, b2*0.35, None, 0.0)
         for d in st.get("detail", ()): DETAILS[d](frame, F, gi, lit, hot, glow)
+        return
+    if chrome:                                                          # polished bevel ring, matte top: white, the glow colour once hit
+        grad_face(frame, qt, f3(252, 252, 255), f3(128, 130, 138), None, 0.0)
+        sh = 0.84 + 0.16*max(0.0, float(pn[gi] @ LIGHT))
+        c1, c2 = (np.minimum(255, glow + f3(40, 80, 10) + 150*fl), glow*0.86) if lit else (b1*sh, b2*sh)
+        grad_face(frame, F.PJ(top_pts(gi, m["uv"]*0.93))[0], c1, c2, None, 0.0)
         return
     inner = F.PJ(top_pts(gi, m["uv"]*0.82))[0]                          # bevel: rim first, then the inset face
     if mode == "both":
@@ -146,7 +159,7 @@ def draw_block(frame, F, gi, lit, fl):
 
 if ARMS:                                                # one bent arm per block: underside centre -> elbow -> ball joint on the wall
     _bc = pc - pn*half[:, 2:3]; _el = _bc - pn*0.16
-    _ft = _el + np.array([-0.55, 0.0, 0.0]); _ft[:, 1] = WALL_Y
+    _ft = _el + np.array([-0.55 if ARMS is True else -float(ARMS), 0.0, 0.0]); _ft[:, 1] = WALL_Y   # ARMS = a number: sideways reach (m)
     ARM = np.stack([_bc, _el, _ft], axis=1); ARM_W = to_wall(ARM)
 
 def layer_rods(F, frame):

@@ -5,12 +5,13 @@ on:
     inputs:
       source:  { description: "Facebook or Drive URL", required: true }
       chat_id: { description: "Telegram chat id", required: true }
-      detect_on: { description: "piano | other | mix", default: "piano" }
-      theme: { description: "(empty = random) | studio | pastel | neon | sunset | snow | cubes | dusk", default: "" }
-      ball: { description: "ball look: (empty = theme default) | marble | glass | swirl | rainbow", default: "" }
+      detect_on: { description: "instrument the ball follows: auto (clearest notes) | piano | guitar | other | bass | drums | vocals | mix", default: "auto" }
+      theme: { description: "(empty = random) | studio | pastel | neon | sunset | snow | cubes | dusk | metal", default: "" }
+      ball: { description: "ball look: (empty = theme default) | marble | glass | swirl | rainbow | pearl", default: "" }
       width: { description: "video width: 1080 (default, fastest) | 1440 | 2160 = 4K (about 4x slower, needs lots of RAM)", default: "1080" }
       two_balls: { description: "true = allow a second ball for two-handed music", default: "false" }
       watermark: { description: "text watermark (empty = default @gravitykeys)", default: "" }
+      decor: { description: "wall decoration: (empty = neon sign, emblem, equaliser) | none | folder of your own images in the repo", default: "" }
 jobs:
   render:
     runs-on: ubuntu-latest
@@ -52,12 +53,14 @@ jobs:
           WIDTH: ${{ inputs.width }}
           TWO_BALLS: ${{ inputs.two_balls }}
           WATERMARK: ${{ inputs.watermark }}
+          DECOR: ${{ inputs.decor }}
         run: |
-          ARGS=(--detect-on "${DETECT_ON:-piano}" --width "${WIDTH:-1080}")
+          ARGS=(--detect-on "${DETECT_ON:-auto}" --width "${WIDTH:-1080}")
           [ -n "$THEME" ] && ARGS+=(--theme "$THEME")
           [ -n "$BALL" ] && ARGS+=(--ball "$BALL")
           [ "$TWO_BALLS" = "true" ] && ARGS+=(--two-balls)
           [ -n "$WATERMARK" ] && ARGS+=(--watermark "$WATERMARK")
+          [ -n "$DECOR" ] && ARGS+=(--decor "$DECOR")
           [ -f logo.png ] && ARGS+=(--logo logo.png)
           echo "cores: $(nproc), RAM: $(free -m | awk 'NR==2{print $2}') MB, args: ${ARGS[*]}"
           (while true; do sleep 15; echo "MEM $(free -m | awk 'NR==2{print "used="$3"MB avail="$7"MB"}')"; done) &

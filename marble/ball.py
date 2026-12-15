@@ -54,6 +54,9 @@ def draw_ball(frame, fi, B, C, f_, r_, u_, zB, Rb, squash):
         rgbv = (body*(1 - m)[:, None] + rib*m[:, None])*alpha[:, None] + add[:, None]
         SPRf[ins, 3] = np.clip(alpha + add/255.0, 0, 1)*bal[:, 0]
         SPRf[ins, :3] = np.clip(rgbv, 0, 255)*bal
+    elif BALL_STYLE == "pearl":                         # matte pastel ball: soft colours that turn with the roll, no glassy shine
+        col = 255.0*(0.70 + 0.30*np.sin(2.4*q + np.array([0.5, 2.0, 4.0])))
+        SPRf[ins, :3] = np.clip(col*(0.52 + 0.48*bdiff)[:, None] + (sp_**14*26)[:, None], 0, 255)*bal
     elif BALL_STYLE in ("swirl", "rainbow"):            # flowing paint bands (or rainbow stripes) under a glossy glass shell
         p = q*2.0
         p = p + 0.45*np.sin(2.1*p[:, [1, 2, 0]] + 1.7)   # bend the bands twice so they flow instead of running straight
@@ -99,6 +102,9 @@ def spin(omega):
     for fi in range(1, N_FRAMES + 1):
         Rb = cv2.Rodrigues(np.asarray(omega[fi-1]/FPS, np.float64).reshape(3, 1))[0] @ Rb
         rb[fi] = Rb
+    if LOOP_D is not None:                              # looped: ease the leftover turn out over the clip, so the last frame matches the first
+        w = cv2.Rodrigues(Rb)[0]
+        for fi in range(N_FRAMES + 1): rb[fi] = cv2.Rodrigues(-w*fi/N_FRAMES)[0] @ rb[fi]
     return rb
 RB_ALL = [spin(om) for _, om, _ in BALLS]             # one spin history per ball
 

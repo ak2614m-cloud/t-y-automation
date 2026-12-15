@@ -122,8 +122,10 @@ def layer_trail(F, frame):
     for (path, _, _), (_, zB) in zip(BALLS, F.BS): trail_one(F, frame, path, zB)
 
 def trail_one(F, frame, ball, zB):
-    js = np.arange(min(TR_N, F.fi + 1)); idx = F.fi - js; age = js/TR_N
-    q, _ = F.PJ(ball[idx]); padp = int(90*S)
+    js = np.arange(TR_N if LOOP_D is not None else min(TR_N, F.fi + 1)); idx = F.fi - js; age = js/TR_N
+    pts = ball[idx]                                     # looped: the first frames trail back into the end of the clip
+    if LOOP_D is not None: pts = ball[np.where(idx < 0, idx + N_FRAMES, idx)] - (idx < 0)[:, None]*LOOP_D
+    q, _ = F.PJ(pts); padp = int(90*S)
     x0, x1 = max(0, int(q[:, 0].min()) - padp), min(W, int(q[:, 0].max()) + padp)
     y0, y1 = max(0, int(q[:, 1].min()) - padp), min(H, int(q[:, 1].max()) + padp)
     if x1 - x0 < 8 or y1 - y0 < 8: return
@@ -139,7 +141,7 @@ def trail_one(F, frame, ball, zB):
                  (int(round((xb-x0)/4)), int(round((yb-y0)/4))), col, width, AA)
     ov = cv2.resize(cv2.GaussianBlur(sm, (0, 0), max(0.6, 1.0*S)), (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR)
     keep = (idx % 2 == 0) & (age < 0.24)
-    sp, _ = F.PJ(ball[idx[keep]] + TR_J[idx[keep]]*np.array([0.12, 0.0, 0.12]))
+    sp, _ = F.PJ(pts[keep] + TR_J[idx[keep]]*np.array([0.12, 0.0, 0.12]))
     for (x, y), a, j in zip(sp, age[keep], TR_J[idx[keep], 1]):   # short-lived four-point sparks
         r = (2.0 + 4.0*abs(j))*S*(1 - 0.7*a); c = tup(np.array([205.0, 228.0, 255.0])*(1 - a)); xi, yi = x - x0, y - y0
         cv2.line(ov, (int(xi - r), int(yi)), (int(xi + r), int(yi)), c, TH2, AA)

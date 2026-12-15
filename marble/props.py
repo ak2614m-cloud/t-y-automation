@@ -18,6 +18,9 @@ if PROPS and len(BLOCK_ORDER) > 1:
                 PROP_L.append(dict(c=_c, cs=_cs, col=f3(*PROP_COLS[_j % len(PROP_COLS)]), wall=to_wall(_all)))
                 break
 
+if LOOP_D is not None:                                  # looped: the props repeat one loop higher and lower
+    PROP_L += [dict(p, c=p["c"] + s*LOOP_D, cs=p["cs"] + s*LOOP_D, wall=p["wall"] + s*LOOP_D) for s in (-1, 1) for p in PROP_L]
+
 def draw_box(frame, F, c, hf, col):                     # axis-aligned box, faces shaded by the light
     q, _ = F.PJ(c + SIGNS*hf)
     for f in range(6):

@@ -23,113 +23,65 @@ if input_path is None or not os.path.exists(input_path):
     sys.exit("ERROR: could not get the source audio/video")
 print("Using:", input_path)
 
-# ===== CELL 2: Extract audio (works for audio or video input) =====
+# ===== CELL 2: Extract audio (works for audio or video input), trimmed to where the music actually is =====
 import subprocess
-AUDIO = os.path.join(WORK, "extracted.wav")
+from scipy.io import wavfile
+LEAD_IN, TAIL = 0.40, 0.45                           # seconds kept before the first sound / after the last one
+_RAW = os.path.join(WORK, "raw.wav")
 subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", input_path, "-vn",
-                "-ac", "1", "-ar", "44100", "-acodec", "pcm_s16le", AUDIO], check=True)
-from scipy.io import wavfile
-_sr, _x = wavfile.read(AUDIO); dur_audio = len(_x)/_sr; del _x
-source_duration = dur_audio
-print(f"Extracted {AUDIO}  ({dur_audio:.2f} s)")
-# Some source containers put several seconds of encoder delay before the music.
-# Remove actual leading silence once, so the detector, animation and muxed track
-# all share the same zero point. Keep the threshold relative to the programme
-# peak so quiet but intentional intros are retained.
-_sr, _lead = wavfile.read(AUDIO)
-_mono_lead = _lead.astype(np.float32)
-if _mono_lead.ndim > 1: _mono_lead = _mono_lead.mean(axis=1)
-_peak = float(np.max(np.abs(_mono_lead))) if len(_mono_lead) else 0.0
-_hop = max(1, int(round(0.02*_sr)))
-_n = len(_mono_lead)//_hop
-_lead_samples = 0
-if _peak > 0 and _n:
-    _rms = np.sqrt(np.mean(_mono_lead[:_n*_hop].reshape(_n, _hop)**2, axis=1))
-    _active = np.where(_rms >= max(1.0, _peak*0.0018))[0]
-    if len(_active): _lead_samples = int(_active[0]*_hop)
-if _lead_samples:
-    wavfile.write(AUDIO, _sr, _lead[_lead_samples:])
-    print(f"Removed {_lead_samples/_sr:.3f} s of leading silence; audio now starts at 0.00 s")
-else:
-    print("Audio starts at 0.00 s")
-audio_origin = _lead_samples/_sr
-del _lead, _mono_lead
-_, _x = wavfile.read(AUDIO); content_duration = len(_x)/_sr; del _x
-dur_audio = source_duration
-print(f"Music content: {content_duration:.2f} s; keeping the original {dur_audio:.2f} s clip duration")
-# ===== CELL 3: Install + pick the track the ball reacts to (piano stem via Demucs) =====
+                "-ac", "1", "-ar", "44100", "-acodec", "pcm_s16le", _RAW], check=True)
+_sr, _x = wavfile.read(_RAW); _m = np.abs(_x.astype(np.float32)); source_duration = len(_x)/_sr
+_hop = int(0.02*_sr); _n = len(_m)//_hop
+_rms = np.sqrt(np.mean(_m[:_n*_hop].reshape(_n, _hop)**2, axis=1)) if _n else np.zeros(1)
+_act = np.where(_rms >= max(1.0, float(_m.max() if len(_m) else 0)*0.0018))[0]     # relative to the peak, so quiet intros stay
+_t0 = max(0.0, _act[0]*_hop/_sr - LEAD_IN) if len(_act) else 0.0
+_t1 = min(source_duration, (_act[-1] + 1)*_hop/_sr + TAIL) if len(_act) else source_duration
+audio_origin, dur_audio = _t0, _t1 - _t0             # every later step works on this trimmed timeline
+AUDIO = os.path.join(WORK, "extracted.wav")
+wavfile.write(AUDIO, _sr, _x[int(_t0*_sr):int(_t1*_sr)]); del _x, _m
+FINAL_AUDIO = os.path.join(WORK, "final_src.wav")    # same cut in full quality (stereo, 48 kHz) for the finished video
+subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{_t0:.4f}", "-t", f"{dur_audio:.4f}", "-i", input_path, "-vn",
+                "-ac", "2", "-ar", "48000", "-acodec", "pcm_s16le", FINAL_AUDIO], check=True)
+print(f"Audio: {source_duration:.2f} s in the file; using {_t0:.2f}-{_t1:.2f} s ({dur_audio:.2f} s) - silence at the ends is cut")
 
-import sys, subprocess, numpy as np
-from scipy.io import wavfile
-
-MIX_AUDIO = os.path.join(WORK, "extracted.wav")     # full mix from Cell 2
-AUDIO = MIX_AUDIO                             # Cell 4 detects notes on whatever AUDIO points to
-
-if DETECT_ON in ("piano", "other"):
+# ===== CELL 3: split the song into its instruments (Demucs, 6 stems); the pick happens below, once notes can be detected =====
+MIX_AUDIO = AUDIO                                    # full mix
+STEMS = {}
+if DETECT_ON != "mix":
     try:
         import torch
         from demucs.pretrained import get_model
         from demucs.apply import apply_model
-
-        # stereo 44.1 kHz copy of the source: same timeline as the mono track from Cell 2
-        ST = os.path.join(WORK, "stereo44.wav")
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", input_path, "-vn",
-                        "-ac", "2", "-ar", "44100", "-acodec", "pcm_s16le", ST], check=True)
-        _, w = wavfile.read(ST)
-        if audio_origin > 0:
-            w = w[min(len(w), int(round(audio_origin*44100))):]
-        w = w.astype(np.float32)/32768.0
-        if w.ndim == 1: w = np.stack([w, w], axis=1)
+        _, w = wavfile.read(FINAL_AUDIO)
+        from scipy.signal import resample_poly
+        w = resample_poly(w.astype(np.float32)/32768.0, 147, 160, axis=0).astype(np.float32)   # 48 k -> 44.1 k, same timeline
         wav = torch.from_numpy(np.ascontiguousarray(w.T))            # (2, samples)
         ref = wav.mean(0); mu, sd = ref.mean(), ref.std() + 1e-8
-
         dev = "cuda" if torch.cuda.is_available() else "cpu"
-        model_name = "htdemucs_6s" if DETECT_ON == "piano" else "htdemucs"   # 6-stem model has a piano stem
-        print(f"Separating with {model_name} on {dev} ...")
-        model = get_model(model_name); model.eval()
+        print(f"Separating instruments with htdemucs_6s on {dev} ...")
+        torch.manual_seed(0); import random as _random; _random.seed(0)   # same song -> same stems -> same video every run
+        model = get_model("htdemucs_6s"); model.eval()
         with torch.no_grad():
             out = apply_model(model, ((wav - mu)/sd)[None], device=dev, shifts=1,
                               split=True, overlap=0.25, progress=True)[0]
         out = (out*sd + mu).cpu().numpy()                             # (stems, 2, samples)
-        names = list(model.sources)
-        mono = {n: out[i].mean(axis=0) for i, n in enumerate(names)}
-
-        rms = lambda a: float(np.sqrt(np.mean(a*a)))
-        mix_rms = rms(w.mean(axis=1)) + 1e-9
-        cands = [(DETECT_ON, mono[DETECT_ON])]
-        if DETECT_ON == "piano":                                      # backup if the piano stem comes out empty
-            cands.append(("piano+guitar+other",
-                          sum(mono[n] for n in names if n not in ("drums", "bass", "vocals"))))
-        chosen = next(((lab, s) for lab, s in cands if rms(s)/mix_rms >= 0.05), None)
-
-        if chosen is None:
-            print("Warning: the separated stem is almost silent, so notes are detected on the full mix.")
-        else:
-            lab, s = chosen
-            if lab != DETECT_ON:
-                print(f"Warning: the '{DETECT_ON}' stem is almost silent; using '{lab}' instead.")
-            AUDIO = os.path.join(WORK, "detect_stem.wav")
-            s = s/(np.abs(s).max() + 1e-9)*0.98
-            wavfile.write(AUDIO, 44100, (s*32767).astype(np.int16))
-            print(f"Notes will be detected on the '{lab}' stem ({rms(chosen[1])/mix_rms*100:.0f}% of the mix level).")
-        del model, out
+        STEMS = {n: out[i].mean(axis=0) for i, n in enumerate(model.sources)}
+        del model, out, w, wav
         if dev == "cuda": torch.cuda.empty_cache()
     except Exception as e:
-        AUDIO = MIX_AUDIO
         print("Warning: stem separation failed, so notes are detected on the full mix.\n ", repr(e)[:400])
-else:
-    print("Notes will be detected on the full mix.")
 
 # ---------- 4a. note detection (adapts to quiet and loud passages) ----------
-sr, x = wavfile.read(AUDIO)
-x = x.astype(np.float32)
-if x.ndim > 1: x = x.mean(axis=1)
-x /= (np.abs(x).max() + 1e-9)
 NFFT, HOP, LAG = 1024, 256, 2
-freqs, st, Z = stft(x, fs=sr, nperseg=NFFT, noverlap=NFFT - HOP)
-MAG = np.log1p(200.0*np.abs(Z)).astype(np.float32); del Z
-ftimes = st[LAG:] - HOP/sr
-fr = sr/HOP
+sr = 44100
+def load_track(a):
+    """Make this 44.1 kHz mono track the one detect_notes() listens to."""
+    global x, freqs, MAG, ftimes, fr
+    x = a.astype(np.float32); x = x/(np.abs(x).max() + 1e-9)
+    freqs, st, Z = stft(x, fs=sr, nperseg=NFFT, noverlap=NFFT - HOP)
+    MAG = np.log1p(200.0*np.abs(Z)).astype(np.float32)
+    ftimes = st[LAG:] - HOP/sr
+    fr = sr/HOP
 
 def detect_notes(band=None, sens=1.0):
     """Note times (s) in the whole spectrum, or only in band=(lo Hz, hi Hz); also the band's raw note strength."""
@@ -146,6 +98,35 @@ def detect_notes(band=None, sens=1.0):
     is_max = env == maximum_filter1d(env, 2*int(0.04*fr) + 1)
     keep = np.where(is_max & (env > avg + 0.10/sens))[0]   # every note; peaks closer than ~40 ms are one chord
     return ftimes[keep].astype(float), raw, env[keep]
+
+# ---------- 4a2. which instrument the ball follows ----------
+# The notes a listener hears are the clear hits of the full song. A stem is followed only if its notes ARE those hits
+# (most of its notes land on one, and it covers most of them); a stem full of notes nobody hears as hits is never picked.
+STEM_WEIGHT = dict(piano=1.0, guitar=1.0, other=1.0, bass=0.8, drums=0.8, vocals=0.6)   # auto leans towards the melodic stems when two fit equally
+_sr, _mix = wavfile.read(MIX_AUDIO); assert _sr == sr
+_mix = _mix.astype(np.float32); _mix_rms = float(np.sqrt(np.mean(_mix*_mix))) + 1e-9
+load_track(_mix); _M = detect_notes()[0]
+FOLLOW = "mix"
+if STEMS:
+    _near = lambda a, b: float(np.mean(np.abs(a[:, None] - b[None, :]).min(axis=1) < 0.05)) if len(a) and len(b) else 0.0
+    _lvl, _fit, _txt = {}, {}, []
+    for _n, _a in STEMS.items():
+        _lvl[_n] = float(np.sqrt(np.mean(_a*_a)))/(_mix_rms/32768.0)
+        _S = np.zeros(0)
+        if _lvl[_n] >= 0.05: load_track(_a); _S = detect_notes()[0]
+        _p, _r = _near(_S, _M), _near(_M, _S)              # its notes that are hits of the song / hits of the song it plays
+        _fit[_n] = 2*_p*_r/(_p + _r + 1e-9)*STEM_WEIGHT.get(_n, 1.0)
+        _txt.append(f"{_n} {_lvl[_n]*100:.0f}% {len(_S)} notes, fit {_fit[_n]*100:.0f}")
+    print(f"Full song: {len(_M)} clear hits. Stems (level, notes, how well they match those hits): " + "  ".join(_txt))
+    _best = max(_fit, key=_fit.get)
+    FOLLOW = _best if _fit[_best] >= 0.5 else "mix"         # no stem carries the hits -> follow the song itself
+    if DETECT_ON != "auto":
+        if _lvl[DETECT_ON] >= 0.05: FOLLOW = DETECT_ON
+        else: print(f"Warning: the '{DETECT_ON}' stem is almost silent; using the automatic choice instead.")
+load_track(STEMS[FOLLOW] if FOLLOW != "mix" else _mix)
+print(f"The ball follows: {'the full song' if FOLLOW == 'mix' else FOLLOW}")
+STEMS = {}                                               # free the memory
+
 # ---------- 4b2. what is sounding: PANNs (AudioSet, 527 sounds) over the full mix, 100 frames per second ----------
 def sound_frames(path):
     """(frames x 527 scores, sound name -> column), or (None, {}) if the recogniser cannot run."""
@@ -195,7 +176,7 @@ tk, tstr = tk[ok], tstr[ok]
 RAW_RATE = len(tk)/SONG_S
 
 def thin_notes(tk, strength, rate):
-    """Strongest notes first; the smallest spacing that leaves at most `rate` notes per second (never below 40 ms)."""
+    """Strongest notes first; the smallest spacing that leaves at most `rate` notes per second (never below 100 ms)."""
     from bisect import bisect_left, insort
     order = np.argsort(-strength)
     def pick(mg):
@@ -204,7 +185,7 @@ def thin_notes(tk, strength, rate):
             j = bisect_left(kept, tk[i])
             if (j == 0 or tk[i] - kept[j-1] >= mg) and (j == len(kept) or kept[j] - tk[i] >= mg): insort(kept, tk[i])
         return kept
-    lo, hi = 0.04, 1.0
+    lo, hi = 0.10, 1.0                                  # two bounces closer than 100 ms cannot be seen apart
     if len(pick(lo)) <= rate*SONG_S: return pick(lo), lo
     for _ in range(18):
         mid = 0.5*(lo + hi)
