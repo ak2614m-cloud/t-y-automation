@@ -6,7 +6,7 @@ PROP_COLS = [(215, 40, 190), (40, 50, 210), (215, 210, 50), (40, 170, 60)]
 NRM6 = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], np.float64)
 SPK_H, SHELF_H = np.array([0.20, 0.15, 0.26]), np.array([0.30, 0.17, 0.025])
 PROP_L = []
-if PROPS and len(BLOCK_ORDER) > 1:
+if PROPS:
     _ob = np.vstack([b[0][:, [0, 2]] for b in BALLS] + [pc[:, [0, 2]]] + [r["pts"][:, [0, 2]] for r in rails])
     for _j, _ts in enumerate(np.r_[0.0, sec_t]):
         _p0 = CTR[min(N_FRAMES - 1, int((_ts + 1.0)*FPS))]

@@ -6,10 +6,11 @@ on:
       source:  { description: "Facebook or Drive URL", required: true }
       chat_id: { description: "Telegram chat id", required: true }
       detect_on: { description: "instrument the ball follows: auto (clearest notes) | piano | guitar | other | bass | drums | vocals | mix", default: "auto" }
-      theme: { description: "(empty = random) | studio | pastel | neon | sunset | snow | cubes | dusk | metal", default: "" }
+      theme: { description: "(empty = random) | studio | pastel | neon | sunset | snow | cubes | dusk | metal | chimes", default: "" }
       ball: { description: "ball look: (empty = theme default) | marble | glass | swirl | rainbow | pearl", default: "" }
       width: { description: "video width: 1080 (default, fastest) | 1440 | 2160 = 4K (about 4x slower, needs lots of RAM)", default: "1080" }
       two_balls: { description: "true = allow a second ball for two-handed music", default: "false" }
+      props: { description: "true = speaker boxes on shelves beside the path (any theme)", default: "false" }
       watermark: { description: "text watermark (empty = default @gravitykeys)", default: "" }
       decor: { description: "wall decoration: (empty = neon sign, emblem, equaliser) | none | folder of your own images in the repo", default: "" }
 jobs:
@@ -52,6 +53,7 @@ jobs:
           BALL: ${{ inputs.ball }}
           WIDTH: ${{ inputs.width }}
           TWO_BALLS: ${{ inputs.two_balls }}
+          PROPS: ${{ inputs.props }}
           WATERMARK: ${{ inputs.watermark }}
           DECOR: ${{ inputs.decor }}
         run: |
@@ -59,6 +61,7 @@ jobs:
           [ -n "$THEME" ] && ARGS+=(--theme "$THEME")
           [ -n "$BALL" ] && ARGS+=(--ball "$BALL")
           [ "$TWO_BALLS" = "true" ] && ARGS+=(--two-balls)
+          [ "$PROPS" = "true" ] && ARGS+=(--props)
           [ -n "$WATERMARK" ] && ARGS+=(--watermark "$WATERMARK")
           [ -n "$DECOR" ] && ARGS+=(--decor "$DECOR")
           [ -f logo.png ] && ARGS+=(--logo logo.png)

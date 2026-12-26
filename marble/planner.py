@@ -65,21 +65,18 @@ def make_hits(real, loop=False):
         tmp.append((tb, ab))
     return tmp
 
-if len(BLOCK_ORDER) > 1:
-    sec_t, sec_lab = find_sections(MIX_AUDIO)
-    assert len(sec_lab) == len(sec_t) + 1 and min(sec_lab) >= 0
-    print("Sections:", "  ".join(f"{a:.1f}s {BLOCK_ORDER[l % len(BLOCK_ORDER)]}" for a, l in zip(np.r_[0.0, sec_t], sec_lab)))
-else:
-    sec_t = np.array([])
+sec_t, sec_lab = find_sections(MIX_AUDIO)               # always found: block families and props both go by them
+assert len(sec_lab) == len(sec_t) + 1 and min(sec_lab) >= 0
+print("Sections:", "  ".join(f"{a:.1f}s {BLOCK_ORDER[l % len(BLOCK_ORDER)]}" for a, l in zip(np.r_[0.0, sec_t], sec_lab)))
 
-def block_styles(T, who=""):
-    """Block family per hit: the theme's section family, overridden by a recognised instrument."""
+def block_styles(T, who="", shift=0):
+    """Block family per hit: the theme's section family (shift: the second ball takes the next family), or the recognised instrument's."""
     if len(BLOCK_ORDER) > 1:
-        st = [BLOCK_ORDER[sec_lab[int(np.searchsorted(sec_t, t, side='right'))] % len(BLOCK_ORDER)] for t in T]
+        st = [BLOCK_ORDER[(sec_lab[int(np.searchsorted(sec_t, t, side='right'))] + shift) % len(BLOCK_ORDER)] for t in T]
     else:
         st = [BLOCK_ORDER[0]]*len(T)
     if INSTRUMENTS:                                     # a recognised instrument overrides the theme's block for that hit
-        INSTR = instrument_blocks(T)
+        INSTR = [i if i in BLOCK_ORDER else None for i in instrument_blocks(T)]   # only among the theme's own families: a theme never shows another theme's blocks
         st = [i or s for i, s in zip(INSTR, st)]
         runs = [(t, i) for k, (t, i) in enumerate(zip(T, INSTR)) if k == 0 or i != INSTR[k - 1]]
         print(f"Instruments{who}:", "  ".join(f"{t:.1f}s {i or '(theme)'}" for t, i in runs))
@@ -134,7 +131,9 @@ def make_plank(Pc, vin, vout, audible, t, k, style, small=False, sc=1.0):
     Dp = float(rng.uniform(0.34, 0.40))
     L, Dp, Tk = st.get("L", L), st.get("D", Dp), PLANK_T*st.get("thick", 1.0)   # the block family sets the real size
     L, Dp = L*sc, Dp*sc                                 # sc < 1: last resort, a smaller block that fits between its neighbours
-    c = Pc - n*(BALL_R + CONTACT_MARGIN + Tk/2) + a*float(rng.uniform(-0.2, 0.2))*L
+    tube = st["shape"] == "tube"                        # L = its diameter, D = its length; the ball lands exactly on the crest
+    if tube: Tk = L
+    c = Pc - n*(BALL_R + CONTACT_MARGIN + Tk/2) + a*float(rng.uniform(-0.2, 0.2))*L*(not tube)
     base = c - n*(Tk/2) + b*(Dp/2 - 0.03)
     return dict(c=c, a=a, b=b, n=n, L=L, D=Dp, rgb=rgb, t=t, audible=audible, vn=0.0, style=style, bp=Pc.copy(),
                 Rm=np.stack([a, b, n], axis=1), half=np.array([L, Dp, Tk])/2,
@@ -168,13 +167,14 @@ def make_rail(Ps, vin, sd, tr):
     cl = np.vstack([cl[0] - tau[0]*np.array([0.18, 0.12, 0.06])[:, None], cl])
     front = cl.copy(); front[:, 1] -= RAIL_HALF
     back = cl.copy();  back[:, 1] += RAIL_HALF
-    ns = 2 if WAVE else max(3, int(round(xs[-1]/0.22)) + 1)   # one rung every ~22 cm -> ladder look (neon: two brackets)
+    ns = 2 if WAVE else max(3, int(round(xs[-1]/(0.45 if RAIL_STYLE == 'wire' else 0.22))) + 1)   # one rung every ~22 cm -> ladder look (wire: every ~45 cm, neon: two brackets)
     sidx = np.unique(np.linspace(2, len(cl) - 2, ns).astype(int))
     return dict(pts=pts, tc=tc, om=np.cross(nup, tau*v[:, None])/BALL_R, ve=v[-1]*tau[-1],
                 front=front, back=back, sidx=sidx, body=np.vstack([front[::2], back[::2]]),
                 anchors=[back[j] - np.array([0.0, 0.0, 0.02]) for j in sidx])
 
 # ---------- 4e. sequential planner (every hop is checked before it is accepted) ----------
+N_OVERLAP = [0]                                         # hops whose block or rail could not be kept clear of another one
 def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False):
     """One ball through its notes -> (path segments, blocks, rails, hops that clip).
     lane, xl = the x range the ball keeps to (with lead: lane = its side offset from the first ball).
@@ -208,14 +208,14 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
     def attempt_gap(i, P, vin, pref, k):
         ta, tb = T[i], T[i+1]; gap = tb - ta
         widen = 1.0 + 0.07*min(k, 4); sc = 1.0 if k < 60 else 0.75 if k < 90 else 0.55
-        parts, hard = [], [1.0]                         # hard = objects overlapping each other: never allowed if avoidable
+        parts, hard, soft = [], [1.0], [1.0]            # hard = objects overlapping each other: never allowed if avoidable; soft = the balls drifting apart: only a preference
         lob, lch = near_lead(P[2]); obs_ = obs + lob; chunks_ = chunks + lch
         def room(Pn):                                   # the next block goes under Pn: leave space for it beside the first ball's things
             return [clearance(Pn[None], ob) - 0.30 for ob in near_lead(Pn[2])[0]]
-        def beside(pts, t0, t1, end):                   # beside the first ball: apart, on screen together, similar height
+        def beside(pts, t0, t1, end):                   # beside the first ball: never touching it (a must); near it and at a similar height (a preference - the camera fits both anyway)
             q = lead_at(np.linspace(t0, t1, len(pts)))
-            return [float(np.linalg.norm(pts - q, axis=1).min()) - 0.45, 3.2 - float(np.abs(pts[:, 0] - q[:, 0]).max()),
-                    4.5 - abs(float(end[2] - q[-1, 2]))]
+            soft.extend([3.2 - float(np.abs(pts[:, 0] - q[:, 0]).max()), 4.5 - abs(float(end[2] - q[-1, 2]))])
+            return [float(np.linalg.norm(pts - q, axis=1).min()) - 0.45]
         if gap < GAP_RAIL:                                              # ---- normal hop ----
             small = gap < 0.25
             pocket = gap < POCKET_GAP and k < 60 and ((i > 0 and ta - T[i-1] < POCKET_GAP) or (i + 2 < len(T) and T[i+2] - tb < POCKET_GAP))
@@ -246,12 +246,13 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
             sd = sd0 if k % 4 != 3 else -sd0
             f_lo, f_hi = min(0.18, 0.24*gap), min(0.22, 0.30*gap)   # a short low hop onto the rail: it lands almost along it and keeps its speed
             tf1 = float(rng.uniform(f_lo, f_hi)); tf2 = float(rng.uniform(f_lo, f_hi))
-            Ps = np.array([P[0] + sd*float(rng.uniform(0.40, 0.50))*widen, P[1], P[2] - float(rng.uniform(0.08, 0.14))])
+            Ps = np.array([P[0] + sd*float(rng.uniform(0.40, 0.50))*widen, 0.0, P[2] - float(rng.uniform(0.08, 0.14))])   # every rail at the same depth: two that cross are then always caught by the checks below
             vout = (Ps - P - 0.5*G*tf1*tf1)/tf1
             if zline is not None:                       # move the rail up or down so the ball lands back on the shared line
                 rl = make_rail(Ps, vout + G*tf1, sd, gap - tf1 - tf2)
                 drop = Ps[2] - fl_pts(rl['pts'][-1], rl['ve'], tb - (ta + tf1 + rl['tc'][-1]))[-1, 2]
-                Ps[2] = min(P[2] + 0.3, zline[2] - zline[0]*(tb - zline[1]) + drop)
+                Ps[2] = min(P[2] + 0.3, zline[2] - zline[0]*(tb - zline[1]) + drop + float(rng.uniform(-1, 1))*0.10*min(k, 10))   # retries: a little higher or lower, to find room
+                Ps[2] = max(Ps[2], P[2] + 0.3*tf1 - 0.5*g*tf1*tf1)   # never lower than a bounce that still leaves upward can reach in this short hop (the line is caught up later); else only a sideways ricochet fits and the ball zigzags out of its lane
                 vout = (Ps - P - 0.5*G*tf1*tf1)/tf1
             pk = make_plank(P, vin, vout, hits[i][1], ta, i, styles[i], sc=sc)   # block before rail
             F1 = fl_pts(P, vout, tf1)
@@ -279,7 +280,7 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
                              dict(kind='r', t0=t_r0, t1=t_r1, tc=rl['tc'], pts=rl['pts'], om=rl['om']),
                              dict(kind='f', t0=t_r1, t1=tb, p0=rl['pts'][-1], v0=rl['ve'], om=rl['om'][-1])])
         if not (np.dot(vin, pk['n']) < -0.2 and np.dot(vout, pk['n']) > 0.1): parts.append(-1.0)
-        res['hard'] = min(hard); res['clr'] = min(parts + hard)
+        res['hard'] = min(hard); res['clr'] = min(parts + hard); res['soft'] = min(soft)
         return res
 
     for i in range(len(hits) - 1):
@@ -288,11 +289,13 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
         elif P[0] < ctr - xl: pref = 1.0
         else: pref = -side if rng.random() < 0.65 else side
         best = None
-        for k in range(120):                            # first try that is fully clear wins; overlapping objects rank last
+        rank = lambda r: (min(r['hard'], 0), min(r['clr'], 0), min(r['soft'], 0))
+        for k in range(120):                            # first try that is fully clear wins; overlapping objects rank last, then a ball through something, then balls far apart
             res = attempt_gap(i, P, vin, pref, k)
-            if best is None or (min(res['hard'], 0), res['clr']) > (min(best['hard'], 0), best['clr']): best = res
-            if res['clr'] >= 0 or (k >= 39 and best['hard'] >= 0): break
+            if best is None or rank(res) > rank(best): best = res
+            if (res['clr'] >= 0 and res['soft'] >= 0) or (k >= 39 and best['hard'] >= 0 and (lead is None or best['clr'] >= 0)): break
         if best['clr'] < 0: n_clip += 1
+        if best['hard'] < 0: N_OVERLAP[0] += 1
         pk = best['pk']; pk['vn'] = float(-np.dot(vin, pk['n']))
         planks.append(pk); obs.append(pk)
         if best['rail'] is not None:
@@ -365,7 +368,7 @@ else:                                                   # the busier hand plans 
                               + [(r, r['pts'][:, 2].min() - 0.3, r['pts'][:, 2].max() + 0.3) for r in rlA])
     lead['lo'] = np.array([lo for _, lo, _ in lead['obs']]); lead['hi'] = np.array([hi for _, _, hi in lead['obs']])
     hitsB = make_hits(vs[1]); TB = [h[0] for h in hitsB]
-    segB, plB, rlB, ncB, _ = plan_path(hitsB, block_styles(TB, " (ball 2)"), side2*OFF, 0.5, lead, ZL)
+    segB, plB, rlB, ncB, _ = plan_path(hitsB, block_styles(TB, " (ball 2)", 1), side2*OFF, 0.5, lead, ZL)
     planks, rails, n_clip = plA + plB, rlA + rlB, ncA + ncB
     ball, omega = eval_path(tf, segA); ball2, omega2 = eval_path(tf, segB)
     BALLS = [(ball, omega, make_squash(plA)), (ball2, omega2, make_squash(plB))]
@@ -413,25 +416,53 @@ def smooth(v, s, d):                                    # camera smoothing; loop
     if LOOP_D is None: return gaussian_filter1d(v, s, mode='nearest')
     return gaussian_filter1d(np.r_[v[:-1] - d, v[:-1], v[:-1] + d, v[-1] + d], s, mode='nearest')[N_FRAMES:2*N_FRAMES + 1]
 
-# ---------- 4g. camera: front-on, follows a smoothed path so the ball moves in frame ----------
-viewW, viewH = W/FOCAL*CAM_D, H/FOCAL*CAM_D
-for sc in (1.0, 0.75, 0.55, 0.4, 0.3, 0.2):
-    fx_ = smooth(CTR[:, 0], 0.72*sc*FPS, 0.0 if LOOP_D is None else LOOP_D[0])
-    fz_ = smooth(CTR[:, 2], 0.52*sc*FPS, 0.0 if LOOP_D is None else LOOP_D[2])
-    dx_ = np.concatenate([b[0][:, 0] - fx_ for b in BALLS]); dz_ = np.concatenate([b[0][:, 2] - fz_ for b in BALLS])
-    if np.abs(dx_).max() < 0.36*viewW and dz_.max() < 0.30*viewH and dz_.min() > -0.40*viewH: break
-fz_ = fz_ - 0.10*viewH                                  # look ahead: frame sits a little below the ball, so the next blocks show early
+# ---------- 4g. camera: front-on, follows a smoothed path so the ball moves in frame; every ball is kept on screen ----------
+PPX, PPY = W/2.0, 0.45*H                                # where the camera's aim point sits on screen
+def cam_axes(f, rl):
+    r = np.cross(f, [0.0, 0.0, 1.0]); r = r/np.linalg.norm(r)
+    u = np.cross(r, f); c, s = np.cos(rl), np.sin(rl)
+    return c*r + s*u, -s*r + c*u
+def proj(X, C, f, r, u):
+    d = X - C; z = d @ f; zs = np.maximum(z, 1e-3)
+    return np.stack([PPX + FOCAL*(d @ r)/zs, PPY - FOCAL*(d @ u)/zs], -1), z
 yaw  = np.radians(CAM_YAW_DEG) + 0.025*np.sin(2*np.pi*tf/LOOP_DURATION)
 pit  = np.radians(CAM_PITCH_DEG) + 0.008*np.sin(2*np.pi*tf/LOOP_DURATION + 0.5)
 roll = np.radians(CAM_ROLL_DEG) + 0.012*np.sin(2*np.pi*tf/LOOP_DURATION) + 0.006*np.sin(4*np.pi*tf/LOOP_DURATION + 1.0)
 fwd  = np.stack([np.sin(yaw)*np.cos(pit), np.cos(yaw)*np.cos(pit), -np.sin(pit)], axis=1)
-cam  = np.stack([fx_, np.zeros_like(fx_), fz_], axis=1) - fwd*CAM_D
+KW, KH = W/FOCAL, H/FOCAL                               # view width / height per metre of camera distance
+_bx = np.stack([b[0][:, 0] for b in BALLS]); _bz = np.stack([b[0][:, 2] for b in BALLS])
+_ldx, _ldz = (0.0, 0.0) if LOOP_D is None else (LOOP_D[0], LOOP_D[2])
+def build_camera(k):
+    """Camera path that keeps every ball within k x the safe zone around the aim point (0.36 of the view sideways, 0.30 above, 0.40 below)."""
+    sx, su, sd = 0.36*k, 0.30*k, 0.40*k
+    need = np.maximum((np.ptp(_bx, 0)/2 + 0.15)/(sx*KW), (np.ptp(_bz, 0) + 0.3)/((su + sd)*KH))   # distance at which the balls fit side by side
+    dist = np.maximum(CAM_D, gaussian_filter1d(maximum_filter1d(need, 6*FPS + 1, mode='nearest'), 0.9*FPS, mode='nearest'))
+    cx = smooth(CTR[:, 0], 0.72*FPS, _ldx); cz = smooth(CTR[:, 2], 0.52*FPS, _ldz)
+    for s in (0.25, 0.12, 0.0):                         # hold the balls inside the zone; a light re-smooth rounds the corner that leaves
+        cx = np.clip(cx, _bx.max(0) - sx*KW*dist, _bx.min(0) + sx*KW*dist)
+        cz = np.clip(cz, _bz.max(0) - su*KH*dist, _bz.min(0) + sd*KH*dist)
+        if s: cx = smooth(cx, s*FPS, _ldx); cz = smooth(cz, s*FPS, _ldz)
+    cz = cz - 0.10*KH*dist                              # look ahead: frame sits a little below the ball, so the next blocks show early
+    return cx, cz, np.stack([cx, np.zeros_like(cx), cz], axis=1) - fwd*dist[:, None]
+def balls_px(cam):                                      # where each ball is drawn, every frame (the renderer's own projection)
+    r = np.cross(fwd, [0.0, 0.0, 1.0]); r /= np.linalg.norm(r, axis=1, keepdims=True); u = np.cross(r, fwd)
+    c, s = np.cos(roll)[:, None], np.sin(roll)[:, None]; r, u = c*r + s*u, -s*r + c*u
+    d = np.stack([b[0] for b in BALLS]) - cam; z = (d*fwd).sum(-1)
+    return np.stack([PPX + FOCAL*(d*r).sum(-1)/z, PPY - FOCAL*(d*u).sum(-1)/z], -1), z
+for _k in (1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4):          # checked with the real projection: tighten the zone until no ball is cut by the frame edge
+    fx_, fz_, cam = build_camera(_k)
+    _q, _z = balls_px(cam); _m = 1.6*FOCAL*BALL_R/_z     # each ball's radius on screen, plus room for its squash
+    _in = float(np.minimum.reduce([_q[..., 0] - _m, W - _q[..., 0] - _m, _q[..., 1] - _m, H - _q[..., 1] - _m]).min())
+    if _in >= 0: break
+_edge = float(np.minimum.reduce([_q[..., 0], W - _q[..., 0], _q[..., 1], H - _q[..., 1]]).min())
+print(f"Camera: every ball stays on screen (never closer than {_edge:.0f} px to an edge; distance {_z.min():.1f}-{_z.max():.1f} m)" if _in >= 0
+      else f"WARNING: a ball still gets within {-_in:.0f} px of leaving the frame")
 
 # ---------- 4h. watermark positions on the wall ----------
 wm_width = 0.70*W/FOCAL*(CAM_D + WALL_Y)
 wms = []
 if True:                                             # decoration spots down the wall, one every ~3 m (a whole number per loop)
-    z = CTR[:, 2].max() - 3.0; dzw = 3.0; zlo = CTR[:, 2].min() - 6.0
+    z = CTR[:, 2].max() - 3.0; dzw = 3.0*max(1.0, float(_z.mean())/4.1); zlo = CTR[:, 2].min() - 6.0   # further apart when the camera is pulled back, so the wall is not papered with them
     if LOOP_D is not None:                              # a whole number of watermarks per loop
         dzw = -LOOP_D[2]/max(1, round(-LOOP_D[2]/dzw)); zlo = z + LOOP_D[2] + 0.5*dzw
     while z > zlo:
@@ -442,4 +473,4 @@ if True:                                             # decoration spots down the
     if LOOP_D is not None: wms = [(x + s*LOOP_D[0], z + s*LOOP_D[2]) for s in (-1, 0, 1) for x, z in wms]
 
 print(f"{n_real} notes ({n_real/DUR:.1f} per second) | {len(rails)} rails | {DUR:.1f} s | "
-      f"{N_FRAMES} frames at {W}x{H}, {FPS} fps | hops that still clip: {n_clip}")
+      f"{N_FRAMES} frames at {W}x{H}, {FPS} fps | hops that still clip: {n_clip} (objects touching: {N_OVERLAP[0]})")

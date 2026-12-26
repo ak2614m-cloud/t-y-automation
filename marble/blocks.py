@@ -34,6 +34,10 @@ def outline(shape, hL, hD):
     if shape == "chamfer":
         k = 0.3*hD/hL
         return np.array([(-1, -0.7), (-1+k, -1), (1-k, -1), (1, -0.7), (1, 0.7), (1-k, 1), (-1+k, 1), (-1, 0.7)])
+    if shape == "round":                                # rounded rectangle: a quarter circle on each corner
+        rv = 0.42; ru = rv*hD/hL; t = np.linspace(0, np.pi/2, 7)
+        return np.vstack([np.stack([sx*(1 - ru) + ru*np.cos(a0 + t), sy*(1 - rv) + rv*np.sin(a0 + t)], 1)
+                          for sx, sy, a0 in ((1, 1, 0.0), (-1, 1, np.pi/2), (-1, -1, np.pi), (1, -1, 1.5*np.pi))])
     return np.array([(-1.0, -1), (1, -1), (1, 1), (-1, 1)])
 
 def top_pts(gi, uv):                                    # points on a block's top face, from outline units
@@ -44,13 +48,18 @@ MESH = []                                               # None = classic box, dr
 for _i, _p in enumerate(planks):
     _st = BLOCKS[_p["style"]]
     if _st["shape"] is None: MESH.append(None); continue
-    _uv = outline(_st["shape"], half[_i, 0], half[_i, 1])
-    _ring = pc[_i] + _uv[:, :1]*half[_i, 0]*pa[_i] + _uv[:, 1:]*half[_i, 1]*pb[_i]
-    _top, _bot = _ring + pn[_i]*half[_i, 2], _ring - pn[_i]*half[_i, 2]
-    _sn = np.cross(np.roll(_top, -1, 0) - _top, pn[_i]); _sn /= np.linalg.norm(_sn, axis=1, keepdims=True)
+    if _st["shape"] == "tube":                          # circle in the (length, normal) plane, pushed out along the depth: "top" = the open end facing the camera
+        _uv = outline("disc", 1, 1); _ax, _hx = -pb[_i], half[_i, 1]
+        _ring = pc[_i] + _uv[:, :1]*half[_i, 0]*pa[_i] + _uv[:, 1:]*half[_i, 2]*pn[_i]
+    else:
+        _uv = outline(_st["shape"], half[_i, 0], half[_i, 1]); _ax, _hx = pn[_i], half[_i, 2]
+        _ring = pc[_i] + _uv[:, :1]*half[_i, 0]*pa[_i] + _uv[:, 1:]*half[_i, 1]*pb[_i]
+    _top, _bot = _ring + _ax*_hx, _ring - _ax*_hx
+    _sn = np.cross(np.roll(_top, -1, 0) - _top, _ax); _sn /= np.linalg.norm(_sn, axis=1, keepdims=True)
     MESH.append(dict(st=_st, uv=_uv, top=_top, bot=_bot, sn=_sn,
                      sc=(_top + np.roll(_top, -1, 0) + _bot + np.roll(_bot, -1, 0))/4,
                      wall=to_wall(np.vstack([_top, _bot]))))
+    if SHADOW_STREAK: MESH[-1]["wall"] = np.vstack([MESH[-1]["wall"], _bot*[1, 0, 1] + [0, WALL_Y, 0]])   # + the wall right behind the block
 
 def top_visible(F, gi): return (F.C - pc[gi]) @ pn[gi] > 0
 
@@ -111,9 +120,53 @@ def det_keys(frame, F, gi, lit, hot, glow):             # one octave on the top:
 
 DETAILS = dict(grille=det_grille, panel=det_panel, dots=det_dots, speaker=det_speaker, keys=det_keys)
 
+KEY = LIGHT + np.array([0.0, -0.7, 0.6]); KEY /= np.linalg.norm(KEY)   # shading light of the realistic blocks: the sun, lifted towards the viewer so faces we see are lit
+def lighting(F, gi):                                    # (half vector for highlights, unit vector to the camera) at a block
+    V = F.C - pc[gi]; V /= np.linalg.norm(V); H = KEY + V
+    return H/np.linalg.norm(H), V
+def poly(frame, F, P3, col):                            # flat-filled polygon from 3D points
+    cv2.fillConvexPoly(frame, fx(F.PJ(P3)[0]), tup(np.clip(col, 0, 255)), AA, SHIFT)
+
+WOOD_AO = ((0.0, 0.5, 1.00), (0.5, 0.8, 0.90), (0.8, 1.0, 0.76))   # along the tube, mouth -> wall: it darkens towards the wall
+def draw_tube(frame, F, gi, lit, fl):
+    """Turned-wood chime tube: round side with a soft highlight and grain, end-grain rim, brass liner, a mouth you can see into (it glows after the hit)."""
+    m = MESH[gi]; K = len(m["top"]); b1, b2 = f3(*m["st"]["body"][0]), f3(*m["st"]["body"][1])
+    Hv, V = lighting(F, gi); top, bot = m["top"], m["bot"]
+    grain = 1.0 + 0.05*np.sin(np.arange(K)*2.4 + SRC[gi]*1.7)*np.sin(np.arange(K)*0.9 + SRC[gi])   # faint streaks along the length
+    for j in np.nonzero(np.einsum('kj,kj->k', m["sn"], F.C - m["sc"]) > 0)[0]:
+        j2 = (j + 1) % K; n = m["sn"][j]
+        dif = 0.5 + 0.5*float(n @ KEY); dif = dif*dif*(3 - 2*dif)                  # wrapped light: no hard terminator on a round body
+        spec = max(0.0, float(n @ Hv))**26*120.0
+        base = (b2 + (b1 - b2)*dif)*grain[j] + spec*f3(1.0, 0.94, 0.82) + 26*fl
+        for u0, u1, ao in WOOD_AO:
+            poly(frame, F, np.array([top[j] + (bot[j] - top[j])*u0, top[j2] + (bot[j2] - top[j2])*u0,
+                                     top[j2] + (bot[j2] - top[j2])*u1, top[j] + (bot[j] - top[j])*u1]), base*ao)
+    ax = top[0] - bot[0]; Ln = float(np.linalg.norm(ax)); ax = ax/Ln               # unit axis, pointing out of the wall
+    if (F.C - pc[gi]) @ ax <= 0:                                                    # seen from behind: just the flat back end
+        poly(frame, F, bot, b2*0.8); return
+    ctr = top.mean(0); capl = 0.55 + 0.45*max(0.0, float(ax @ KEY))
+    poly(frame, F, top, b1*1.04*capl)                                               # end grain of the wall
+    poly(frame, F, ctr + 0.88*(top - ctr), f3(214, 168, 76)*capl)                   # brass liner edge
+    hq = F.PJ(ctr + 0.80*(top - ctr))[0]                                           # the mouth: everything inside the tube is drawn clipped to it
+    x0, y0 = np.maximum(np.floor(hq.min(0)).astype(int) - 1, 0); x1, y1 = np.minimum(np.ceil(hq.max(0)).astype(int) + 2, (W, H))
+    if x1 - x0 < 2 or y1 - y0 < 2: return
+    mask = np.zeros((y1 - y0, x1 - x0), np.uint8); cv2.fillConvexPoly(mask, fx(hq - (x0, y0)), 255, AA, SHIFT)
+    ins = np.zeros((y1 - y0, x1 - x0, 3), np.uint8); ins[:] = (10, 7, 5)           # the dark far end
+    since = F.t - hit_t[gi]
+    glow = GGL[gi]*(0.25 + 0.75*fl)*np.exp(-1.4*max(since, 0.0)) if lit else 0.0    # the inside rings warm, then fades
+    hole = ctr + 0.80*(top - ctr)
+    for d0, d1, k in ((0.0, 0.16, 1.0), (0.16, 0.40, 0.55), (0.40, 0.70, 0.26)):    # the inner wall we look onto, darker the deeper it goes
+        for j in np.nonzero(np.einsum('kj,kj->k', m["sn"], F.C - m["sc"]) < 0)[0]:
+            j2 = (j + 1) % K; dif = 0.30 + 0.70*max(0.0, float(-m["sn"][j] @ KEY))
+            q = F.PJ(np.array([hole[j] - ax*Ln*d0, hole[j2] - ax*Ln*d0, hole[j2] - ax*Ln*d1, hole[j] - ax*Ln*d1]))[0]
+            cv2.fillConvexPoly(ins, fx(q - (x0, y0)), tup(np.clip((f3(150, 108, 46)*dif + glow)*k, 0, 255)), AA, SHIFT)
+    al = mask[..., None].astype(np.float32)/255.0; roi = frame[y0:y1, x0:x1]
+    roi[:] = (ins*al + roi*(1 - al)).astype(np.uint8)
+
 def draw_block(frame, F, gi, lit, fl):
     """One block of a BLOCKS family: shaded sides, top face, then whatever lights up when it is hit."""
     m = MESH[gi]; st = m["st"]; K = len(m["top"])
+    if st["shape"] == "tube": return draw_tube(frame, F, gi, lit, fl)
     q, _ = F.PJ(np.vstack([m["top"], m["bot"]])); qt, qb = q[:K], q[K:]
     bd = st["bodies"][SRC[gi] % len(st["bodies"])] if "bodies" in st else st["body"]
     b1, b2 = f3(*bd[0]), f3(*bd[1])
@@ -162,6 +215,7 @@ if ARMS:                                                # one bent arm per block
     _ft = _el + np.array([-0.55 if ARMS is True else -float(ARMS), 0.0, 0.0]); _ft[:, 1] = WALL_Y   # ARMS = a number: sideways reach (m)
     ARM = np.stack([_bc, _el, _ft], axis=1); ARM_W = to_wall(ARM)
 
+PIN_W, PIN_FOOT = (0.009, 0.016) if RAIL_STYLE == "wire" else (0.018, 0.03)   # wire hardware: thin stems, small wall plates
 def layer_rods(F, frame):
     """The pins that hold each block to the wall, with their chrome feet."""
     sel = F.sel
@@ -179,9 +233,9 @@ def layer_rods(F, frame):
            (hi[:, 0] > -60) & (lo[:, 0] < W + 60) & (hi[:, 1] > -60) & (lo[:, 1] < H + 60))
     kr = np.where(okr)[0]
     if len(kr):
-        QF = fx(F2[kr]); RF = (FOCAL*0.03/ZF[kr]*SUB).astype(int)
+        QF = fx(F2[kr]); RF = (FOCAL*PIN_FOOT/ZF[kr]*SUB).astype(int)
         for a in range(len(kr)):
             for j in (0, 1):
                 cv2.circle(frame, (int(QF[a, j, 0]), int(QF[a, j, 1])), int(RF[a, j]), (150, 154, 168), -1, AA, SHIFT)
         cv2.polylines(frame, list(fx(np.stack([F2[kr], A2[kr]], axis=2).reshape(-1, 2, 2))), False,
-                      ROD_COL, max(1, int(round(FOCAL*0.018/F.zB))), AA, SHIFT)
+                      ROD_COL, max(1, int(round(FOCAL*PIN_W/F.zB))), AA, SHIFT)

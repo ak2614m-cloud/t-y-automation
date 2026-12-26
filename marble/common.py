@@ -25,7 +25,6 @@ if LOOP_D is not None:                              # looped: the tile grid repe
     TILE_H = -LOOP_D[2]/(2*max(1, round(-LOOP_D[2]/(2*TILE_H))))
     TILE_SH = (LOOP_D[0] - round(LOOP_D[0]/TILE_W)*TILE_W)/LOOP_D[2]
 TILE_LIFT = 8                                       # how much lighter the tile lines are than the wall
-PPX, PPY = W/2.0, 0.45*H
 SUNv = np.array(SUN); SUNv /= np.linalg.norm(SUNv)
 SHIFT, SUB, AA = 4, 16, cv2.LINE_AA
 HW, HH, QW, QH = W//2, H//2, W//4, H//4
@@ -33,13 +32,6 @@ TH2  = max(1, int(round(2*S)))
 
 def fx(p, s=1.0): return np.round(np.asarray(p, np.float64)*s*SUB).astype(np.int32)
 def to_wall(X): return X + ((WALL_Y - X[..., 1])/SUNv[1])[..., None]*SUNv
-def cam_axes(f, rl):
-    r = np.cross(f, [0.0, 0.0, 1.0]); r = r/np.linalg.norm(r)
-    u = np.cross(r, f); c, s = np.cos(rl), np.sin(rl)
-    return c*r + s*u, -s*r + c*u
-def proj(X, C, f, r, u):
-    d = X - C; z = d @ f; zs = np.maximum(z, 1e-3)
-    return np.stack([PPX + FOCAL*(d @ r)/zs, PPY - FOCAL*(d @ u)/zs], -1), z
 def onscreen(q, m=60):
     return q[:, 0].max() > -m and q[:, 0].min() < W + m and q[:, 1].max() > -m and q[:, 1].min() < H + m
 

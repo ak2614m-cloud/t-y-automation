@@ -5,11 +5,12 @@ ap.add_argument("source"); ap.add_argument("output")
 ap.add_argument("--detect-on",default="auto",choices=["auto","piano","guitar","other","bass","drums","vocals","mix"],help="instrument the ball follows; auto = the one with the clearest notes")
 ap.add_argument("--width",type=int,default=1080); ap.add_argument("--fps",type=int,default=60)
 ap.add_argument("--watermark",default="@gravitykeys"); ap.add_argument("--workdir",default="/tmp/work")
-ap.add_argument("--theme",default="",help="look: studio | pastel | neon | sunset | snow | cubes | dusk | metal; empty = pick one at random")
+ap.add_argument("--theme",default="",help="look: studio | pastel | neon | sunset | snow | cubes | dusk | metal | chimes; empty = pick one at random")
 ap.add_argument("--ball",default="",choices=["","marble","glass","swirl","rainbow","pearl"],help="ball look; empty = the theme's own")
 ap.add_argument("--logo",default="",help="image file (PNG with transparency works best) shown on the wall instead of the text watermark")
 ap.add_argument("--decor",default="",help="wall decoration: empty = built-in (neon sign, emblem, equaliser) | a folder of your own images (PNG with transparency) | none")
 ap.add_argument("--two-balls",action="store_true",help="allow a second ball when the music is two-handed (default: one ball)")
+ap.add_argument("--props",action="store_true",help="speaker boxes on small shelves beside the path, one per section of the song (any theme)")
 ap.add_argument("--stills",default="",help="comma-separated seconds: write PNG previews next to OUTPUT instead of a video")
 A=ap.parse_args()
 WORK=A.workdir; os.makedirs(WORK,exist_ok=True)
@@ -31,6 +32,7 @@ VY_BOUNCE        = None    # upward speed after a normal hit, px/s. Auto: 220 sc
 SECTION_DB       = None    # how different the sound must get (dB) before the block family changes. Auto: about one change per 15 s
 INSTR_MIN        = None    # how sure the instrument recogniser must be (0-1). Auto: half this song's strong (90th percentile) instrument score, 0.05-0.20
 INSTR_HOLD       = None    # seconds an instrument's block is kept before it may switch (stops flicker). Auto: ~12 typical note gaps (a phrase), 3-6 s
+PROPS            = A.props # features come from the command line and work in every theme; a theme only sets the look
 # camera and motion: the same for every theme
 CAM_PITCH_DEG, CAM_YAW_DEG, CAM_ROLL_DEG = 24.0, -10.0, 0.0   # pitch: 0 = straight-on, larger = more from above; yaw: sideways angle
 CAM_DIST         = 4.1     # camera distance (m); smaller = closer
@@ -62,17 +64,18 @@ THEMES = {
         WALL_Y=0.75, ROD_COL=(172, 176, 190),         # wall distance behind the blocks (m), colour of the pins
         BALL_COLS=((18, 44, 120), (28, 176, 190), (200, 230, 235)),   # marble: two body colours + vein
         SHADOW_SOFT=2.0, BLOOM=(7.0, 1.8, 90),        # shadow blur x, halo (blur, strength, reach in px)
-        BADGE=False, PROPS=False,                     # section number badge, speaker boxes on the wall
         GLOW_COLS=None,                               # list of colours = override every block family's glow colours
         BALL_STYLE="marble",                             # marble | glass (BALL_COLS = glass tint, ribbon, ribbon shine) | swirl (poured-paint colours) | rainbow (stripes) | pearl (matte pastel)
         TILE=(0.84, 0.42, 0.5),                       # wall tile width, height (m) and row stagger (0 = square grid)
         BG_CYCLE=None, BG_DIAG=0.0,                   # (seconds per colour, wall colour 1, 2, ...) = wall drifts through them; diagonal light ramp
         TRAIL=True,                                   # tapered motion trail and short sparks behind the ball
         SWIRL_COLS=None,                              # colour bands of the swirl ball (None = the orange/cyan default)
+        BALL2_COLS=None,                              # swirl colour bands of the second ball (None = same as the first)
         ARMS=False,                                   # True = one bent arm with a wall joint per block instead of two pins
         DOF=0.0,                                      # lens blur away from the ball's height (0 = everything sharp)
         RAIL_K=1.0,                                   # rail brightness (1 = chrome, 0.2 = dark)
-        RAIL_STYLE="ladder",                          # ladder = chrome rails with rungs | neon = wavy double light strips on two brackets
+        RAIL_STYLE="ladder",                          # ladder = chrome rails with rungs | wire = two thin wires on a few thin stems | neon = wavy double light strips on two brackets
+        SHADOW_STREAK=False,                          # True = each block's shadow runs from the wall behind it out to its far end (long grazing light)
         WALL_GRAIN=0.0,                               # wall surface texture strength (0 = smooth); also darkens the corners
         INSTRUMENTS=True,                             # True = recognised instruments pick the block (INSTRUMENT_BLOCKS)
         BLOCK_ORDER=("plank",)),                      # block family per instrument section, in order of appearance
@@ -87,11 +90,11 @@ THEMES = {
         WALL_Y=0.45, ROD_COL=(66, 68, 80),
         BALL_COLS=((200, 20, 70), (255, 70, 130), (255, 215, 230)),
         SHADOW_SOFT=4.5, BLOOM=(9.0, 2.0, 110),
-        BADGE=True, PROPS=True,
         GLOW_COLS=None, BALL_STYLE="swirl", TILE=(0.84, 0.42, 0.5),
         BG_CYCLE=(9.0, (98, 100, 145), (122, 100, 150), (92, 114, 152)), BG_DIAG=0.30, TRAIL=True,
         SWIRL_COLS=[(214, 30, 96), (255, 110, 160), (255, 240, 246), (150, 20, 110), (255, 200, 80), (214, 30, 96), (255, 255, 255)],
         ARMS=False, DOF=0.0, RAIL_K=1.0, RAIL_STYLE="ladder", WALL_GRAIN=0.0, INSTRUMENTS=True,
+        BALL2_COLS=None, SHADOW_STREAK=False,
         BLOCK_ORDER=("pad", "slab", "hex", "capsule")),
 }
 THEMES["neon"] = {**THEMES["pastel"], **dict(         # near-black wall, strong neon glow
@@ -120,7 +123,6 @@ THEMES["cubes"] = {**THEMES["pastel"], **dict(        # grey tiled wall, speaker
     SHADOW_K=0.38, SHADOW_SOFT=3.0, SUN=(0.35, 0.80, -0.45), BG_CYCLE=None, BG_DIAG=0.0, DOF=0.0, SWIRL_COLS=None,
     WALL_Y=0.62, ROD_COL=(22, 22, 26),
     BALL_STYLE="glass", BALL_COLS=((196, 226, 250), (16, 88, 240), (150, 215, 255)),
-    BADGE=False, PROPS=False,
     BLOCK_ORDER=("cube",))}                           # add more families here to switch block per instrument
 THEMES["dusk"] = {**THEMES["pastel"], **dict(         # red-to-violet gradient wall, black discs with glowing rims, sparkle trail
     BG_BASE=100.0, BG_SPOT=10.0, SPOT_SIG=300.0, BG_DIAG=0.62,
@@ -131,16 +133,24 @@ THEMES["dusk"] = {**THEMES["pastel"], **dict(         # red-to-violet gradient w
     WALL_Y=0.55, ROD_COL=(16, 14, 18),
     BALL_STYLE="swirl", TRAIL=True,
     SWIRL_COLS=[(24, 28, 150), (44, 56, 205), (246, 246, 255), (24, 28, 150), (240, 200, 60), (18, 20, 104), (255, 255, 255)],
-    BADGE=False, PROPS=False,
     BLOCK_ORDER=("disc", "strip"))}
 THEMES["metal"] = {**THEMES["pastel"], **dict(        # near-black textured wall, chrome pads that turn blue, neon rails, pearl ball, close camera
     WALL_TILES=False, WALL_GRAIN=1.0, BG_BASE=40.0, BG_SPOT=14.0, BG_TINT=(1.00, 1.00, 1.02), SPOT_SIG=240.0,
     BG_CYCLE=None, BG_DIAG=0.0, SPILL_SIG=(64.0, 64.0), SPILL_UP=0.0, SPILL_GAIN=0.12, GLOW_HOLD=0.30, BLOOM=(9.0, 1.0, 80),
     SHADOW_K=0.78, SHADOW_SOFT=5.0, SUN=(-0.42, 0.70, -0.58), WALL_Y=0.70, ROD_COL=(150, 154, 166),
-    ARMS=False, RAIL_K=1.0, RAIL_STYLE="neon", INSTRUMENTS=False, DUST=False, TRAIL=False, BADGE=False, PROPS=False,
+    ARMS=False, RAIL_K=1.0, RAIL_STYLE="neon", INSTRUMENTS=False, DUST=False, TRAIL=False,
     BALL_STYLE="pearl", SWIRL_COLS=None,
     BLOCK_ORDER=("chrome",))}
-# shape: None = classic box | disc | rect | hex | chamfer.  L, D = length, depth in metres (omit = random plank size).
+THEMES["chimes"] = {**THEMES["pastel"], **dict(       # matte white wall, long soft shadows, wooden chime tubes and painted tiles, dark wire rails, glass marbles
+    WALL_TILES=False, WALL_GRAIN=0.0, BG_BASE=192.0, BG_SPOT=12.0, BG_TINT=(1.00, 1.00, 1.01), SPOT_SIG=420.0,
+    BG_CYCLE=None, BG_DIAG=0.0, SPILL_SIG=(54.0, 54.0), SPILL_UP=0.0, SPILL_GAIN=0.16, GLOW_HOLD=0.0, BLOOM=(8.0, 0.7, 70),
+    SHADOW_K=0.50, SHADOW_SOFT=5.0, SUN=(-0.88, 0.34, -0.12), WALL_Y=0.50, ROD_COL=(118, 118, 124),
+    ARMS=False, RAIL_K=0.24, RAIL_STYLE="wire", INSTRUMENTS=False, DUST=False, TRAIL=False, SHADOW_STREAK=True,
+    BALL_STYLE="swirl", GLOW_COLS=None,
+    SWIRL_COLS=[(40, 60, 210), (236, 240, 250), (226, 40, 70), (244, 246, 252), (250, 120, 190), (60, 40, 170), (240, 244, 252)],
+    BALL2_COLS=[(244, 214, 40), (240, 242, 250), (150, 70, 200), (246, 246, 250), (250, 170, 60), (236, 240, 250), (120, 60, 180)],
+    BLOCK_ORDER=("tube", "tile"))}                    # two balls: one plays the tubes, the other the tiles
+# shape: None = classic box | disc | rect | hex | chamfer | round (rounded rectangle) | tube (cylinder pointing out of the wall: L = diameter, D = length).  L, D = length, depth in metres (omit = random plank size).
 # thick = thickness x plank.  lit: what lights up on a hit (rim | top | both | panel | ring | chrome = mirror rim, white top that turns to the glow colour).  detail: grille | panel | dots | speaker | keys.
 # bodies = list of body gradients cycled per block.  face = colour of the inset top face (omit = same as body).  body = unlit gradient.  cols = glow colours, cycled.
 BLOCKS = {
@@ -170,6 +180,12 @@ BLOCKS = {
                     cols=[(255, 225, 40), (60, 235, 90), (70, 150, 255), (255, 90, 220)]),
     "chrome":  dict(shape="disc", L=0.38, D=0.38, thick=1.9, lit="chrome",            # thick pad: mirror rim, matte white top
                     body=((238, 238, 234), (206, 206, 204)), cols=[(30, 96, 245), (36, 120, 250), (30, 150, 240)]),
+    "tube":    dict(shape="tube", L=0.22, D=0.56, lit="tube",                         # wooden chime tube, brass-lined; its mouth glows when it rings
+                    body=((228, 184, 134), (112, 76, 46)), cols=[(255, 176, 70), (255, 150, 60), (255, 200, 96)]),
+    "tile":    dict(shape="round", L=0.44, D=0.28, thick=1.5, lit="top", detail=("dots",),   # chunky painted bar (built like the xylophone bar and slab): red, yellow, blue
+                    body=((204, 36, 40), (150, 26, 30)),
+                    bodies=[((204, 36, 40), (150, 26, 30)), ((232, 188, 28), (176, 138, 18)), ((36, 78, 196), (26, 52, 140))],
+                    cols=[(255, 96, 84), (255, 232, 96), (96, 150, 255)]),
     "drum":    dict(shape="disc", L=0.44, D=0.44, thick=2.4, lit="top",               # drum head
                     body=((200, 194, 180), (138, 132, 120)), cols=[(255, 150, 40), (255, 80, 80)]),
     "bar":     dict(shape="chamfer", D=0.20, thick=1.1, lit="top", detail=("dots",),  # xylophone bar

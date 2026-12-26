@@ -1,4 +1,4 @@
-"""Background: wall gradient + spotlight + light spill, tile lines, embossed watermark, section badge."""
+"""Background: wall gradient + spotlight + light spill, tile lines, embossed watermark."""
 from .common import *
 
 # ---------- V5 studio background (blackish wall + spotlight + light spill) ----------
@@ -38,7 +38,8 @@ if A.logo:                                              # your own logo takes th
 elif _name:                                             # the handle, embossed into the wall
     tex = _txt(_name, 80, (8, 9, 14, 150), 30, 0, 8).filter(ImageFilter.GaussianBlur(6))
     for k in range(4, 0, -1): tex = Image.alpha_composite(tex, _txt(_name, 80, (52, 55, 70, 255), 30, k, int(round(k*1.5))))
-    DECOR.append(_entry(Image.alpha_composite(tex, _txt(_name, 80, (120, 124, 140, 255), 30)), wm_width/2, 0.62))
+    _ink, _op = ((34, 36, 44, 255), 0.80) if BG_BASE > 150 else ((120, 124, 140, 255), 0.62)   # light wall: dark ink, or the handle cannot be read
+    DECOR.append(_entry(Image.alpha_composite(tex, _txt(_name, 80, _ink, 30)), wm_width/2, _op))
 if os.path.isdir(A.decor):                              # your own artwork, in file-name order
     for _f in sorted(glob.glob(os.path.join(A.decor, "*"))):
         _im = cv2.imread(_f, cv2.IMREAD_UNCHANGED)
@@ -181,13 +182,3 @@ def layer_watermark(F, frame, shade=None):
         sf = (shade[y0 + r, x0 + c, None].astype(np.float32)/255.0) if shade is not None and not d["lit"] else 1.0
         roi[r, c] = np.clip(roi[r, c].astype(np.float32)*(1 - a) +
                             wp[r, c, :3]*d["op"]*sf, 0, 255).astype(np.uint8)
-
-def layer_badge(F, frame):
-    """Section number in the top-left corner for the first seconds of each instrument section."""
-    i = int(np.searchsorted(sec_t, F.t, side='right'))
-    if F.t - (sec_t[i - 1] if i else 0.0) > 3.5: return
-    x0, y0, w, h = int(44*S), int(70*S), int(104*S), int(84*S)
-    cv2.rectangle(frame, (x0, y0), (x0 + w, y0 + h), (62, 66, 98), -1, AA)
-    org = (x0 + int(14*S), y0 + int(60*S))
-    cv2.putText(frame, f"{i + 1:02d}", org, cv2.FONT_HERSHEY_DUPLEX, 1.7*S, (130, 12, 24), max(2, int(9*S)), AA)
-    cv2.putText(frame, f"{i + 1:02d}", org, cv2.FONT_HERSHEY_DUPLEX, 1.7*S, (255, 255, 255), max(1, int(3*S)), AA)

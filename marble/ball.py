@@ -29,10 +29,11 @@ BUB_V = _brng.normal(size=(9, 3)); BUB_V /= np.linalg.norm(BUB_V, axis=1, keepdi
 BUB_C = np.cos(_brng.uniform(0.05, 0.13, 9))            # cosine of each bubble's angular radius
 SHEEN = np.exp(-((BXI + 0.30)/0.42)**2 - ((BYI - 0.42)/0.26)**2)*75          # swirl/rainbow: broad soft window reflection
 SW_K = ((0.45 + 0.75*bdiff)*(1 - 0.30*(1 - bzv)**3))[:, None]; SW_ADD = badd*1.3   # their light and shade (fixed: the light does not turn)
+SWIRLS = [SWIRL] + ([np.array(BALL2_COLS, np.float64)] if BALL2_COLS else [])   # one colour set per ball
 SPR0 = np.zeros((bn, bn, 4), np.float32); SPR0[..., 3] = balpha
 c0 = np.array([bn/2 - 0.5, bn/2 - 0.5])
 
-def draw_ball(frame, fi, B, C, f_, r_, u_, zB, Rb, squash):
+def draw_ball(frame, fi, B, C, f_, r_, u_, zB, Rb, squash, SWIRL=SWIRL):
     SPR = SPR0.copy(); SPRf = SPR.reshape(-1, 4)       # own sprite per call: render threads must not share it
     rp = FOCAL*BALL_R/zB
     bq, _ = proj(B[None], C, f_, r_, u_); bxs, bys = float(bq[0, 0]), float(bq[0, 1])
@@ -110,4 +111,4 @@ RB_ALL = [spin(om) for _, om, _ in BALLS]             # one spin history per bal
 
 def layer_ball(F, frame, j=0):
     pos, zB = F.BS[j]
-    draw_ball(frame, F.fi, pos, F.C, F.f, F.r, F.u, zB, RB_ALL[j][F.fi], BALLS[j][2])
+    draw_ball(frame, F.fi, pos, F.C, F.f, F.r, F.u, zB, RB_ALL[j][F.fi], BALLS[j][2], SWIRLS[j % len(SWIRLS)])

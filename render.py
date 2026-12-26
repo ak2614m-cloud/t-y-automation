@@ -122,7 +122,6 @@ def render_frame(fi):
     if DUST: layer_impact_rings(F, frame)
     layer_rails_front(F, frame)
     layer_bloom(F, frame)
-    if BADGE and len(BLOCK_ORDER) > 1: layer_badge(F, frame)
     if DOF: frame = layer_dof(F, frame)
     return frame.tobytes()
 

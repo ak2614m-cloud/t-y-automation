@@ -30,6 +30,11 @@ def layer_rails_back(F, frame):
         if RAIL_STYLE == "neon":
             cv2.polylines(frame, list(fx(np.stack([ft2, a2], 1))), False, ROD_COL, max(2, th//2), AA, SHIFT)
             neon(frame, b2, th); F.rdraw.append((f2, th)); continue
+        if RAIL_STYLE == "wire":                        # two thin dark wires; a few thin stems hold them to the wall
+            cv2.polylines(frame, list(fx(np.stack([ft2, a2], 1))), False, ROD_COL, max(1, th//3), AA, SHIFT)
+            cv2.polylines(frame, list(fx(np.stack([a2, t2], 1))), False, rc(118, 124, 146), max(1, th//2), AA, SHIFT)
+            cv2.polylines(frame, [fx(b2)], False, rc(150, 155, 172), max(2, th - 1), AA, SHIFT)
+            F.rdraw.append((f2, max(2, th - 1))); continue
         QFt = fx(ft2); rr_ = (FOCAL*0.03/np.maximum(zft, 0.3)*SUB).astype(int)
         for j in range(len(QFt)):
             cv2.circle(frame, (int(QFt[j, 0]), int(QFt[j, 1])), int(rr_[j]), rc(150, 154, 168), -1, AA, SHIFT)
