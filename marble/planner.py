@@ -151,7 +151,7 @@ def make_rail(Ps, vin, sd, tr):
         xs = np.linspace(0.0, Lx, max(16, int(Lx/0.02)))
         zs = -(s0*xs + (s1 - s0)*xs**2/(2*Lx))
         if WAVE: zs = zs - 0.5*WAVE*(1 - np.cos(2*np.pi*max(1, round(Lx/0.55))*xs/Lx))   # dips below the line: the ball only gains speed in them
-        if DIP:  zs = zs - DIP*(np.sin(np.pi*xs/Lx)**1.6)                                # shallow concave scoop between notes (smooth ends, always speeds up inside)
+        if DIP:  zs = zs - DIP*(np.maximum(0.0, np.sin(np.pi*np.clip(xs/Lx, 0.0, 1.0)))**1.6)  # shallow concave scoop between notes (clamped against FP rounding past pi)
         v = np.sqrt(v0*v0 + 2*KROLL*g*(-zs))
         ds = np.hypot(np.diff(xs), np.diff(zs))
         tc = np.concatenate([[0.0], np.cumsum(ds/(0.5*(v[1:] + v[:-1])))])
