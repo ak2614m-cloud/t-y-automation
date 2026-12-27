@@ -177,20 +177,20 @@ def draw_caustic_on_block(frame, F, gi, lit, fl, qt, gain=0.45):
         sh_u8 = np.zeros((rh, rw), np.uint8)
         cv2.fillConvexPoly(sh_u8, fx(sh_ring - (x0, y0)), 255, AA, SHIFT)
         sh_m = cv2.GaussianBlur(sh_u8, (0, 0), max(1.2, (3.2 + 8.0*max(0.0, h))*S)).astype(np.float32)/255.0
-        # 2) Refracted coloured caustic pool shifted slightly along the key-light ray
+        # 2) Refracted coloured caustic pool shifted slightly along the key-light ray (matches the marble tint)
         c_ctr = cp + s_dir*0.055
         r_ca = BALL_R*(0.78 + 0.25*max(0.0, h))
         ca_ring = F.PJ(c_ctr + r_ca*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi]))[0]
         ca_u8 = np.zeros((rh, rw), np.uint8)
         cv2.fillConvexPoly(ca_u8, fx(ca_ring - (x0, y0)), 255, AA, SHIFT)
         ca_m = cv2.GaussianBlur(ca_u8, (0, 0), max(1.8, 7.5*S)).astype(np.float32)/255.0
-        ca_col = (f3(84, 182, 255) if j == 0 else f3(255, 148, 36)) if (BALL_STYLE == "glass_swirl" and len(F.BS) == 2) else GGL[gi]
+        ca_col = (f3(84, 182, 255) if j == 0 else f3(255, 148, 36)) if BALL_STYLE == "glass_swirl" else GGL[gi]
         m_a = mask.astype(np.float32)/255.0
         roi = frame[y0:y1, x0:x1].astype(np.float32)
         roi *= (1.0 - (0.52*cl*sh_m*m_a)[..., None])
         roi += (ca_m*m_a*cl*gain)[..., None]*ca_col
         frame[y0:y1, x0:x1] = np.clip(roi, 0, 255).astype(np.uint8)
-    # Soft lingering refracted pool immediately after block impact
+    # Soft lingering refracted pool immediately after block impact (matches the ball tint for that block)
     since = F.t - hit_t[gi]
     if lit and aud[gi] and 0.0 <= since < 0.30:
         fade = float(np.exp(-8.5*since))
@@ -205,8 +205,12 @@ def draw_caustic_on_block(frame, F, gi, lit, fl, qt, gain=0.45):
             cv2.fillConvexPoly(ca_u8, fx(ca_ring - (x0, y0)), 255, AA, SHIFT)
             ca_m = cv2.GaussianBlur(ca_u8, (0, 0), max(2.0, 9.0*S)).astype(np.float32)/255.0
             m_a = mask.astype(np.float32)/255.0
+            if BALL_STYLE == "glass_swirl":
+                ling_col = f3(84, 182, 255) if (len(F.BS) < 2 or MESH[gi]["st"]["lit"] == "pastel") else f3(255, 148, 36)
+            else:
+                ling_col = GGL[gi]
             roi = frame[y0:y1, x0:x1].astype(np.float32)
-            roi += (ca_m*m_a*fade*gain*0.58)[..., None]*GGL[gi]
+            roi += (ca_m*m_a*fade*gain*0.58)[..., None]*ling_col
             frame[y0:y1, x0:x1] = np.clip(roi, 0, 255).astype(np.uint8)
 
 def draw_pastel_bar(frame, F, gi, lit, fl):
@@ -363,7 +367,7 @@ if ARMS:                                                # one bent arm per block
     _ft = _el + np.array([-0.55 if ARMS is True else -float(ARMS), 0.0, 0.0]); _ft[:, 1] = WALL_Y   # ARMS = a number: sideways reach (m)
     ARM = np.stack([_bc, _el, _ft], axis=1); ARM_W = to_wall(ARM)
 
-PIN_W, PIN_FOOT = (0.011, 0.024) if (RAIL_STYLE == "wire" and HIT_FX == "caustic") else ((0.009, 0.016) if RAIL_STYLE == "wire" else (0.018, 0.03))
+PIN_W, PIN_FOOT = (0.010, 0.022) if (RAIL_STYLE == "wire" and HIT_FX == "caustic") else ((0.009, 0.016) if RAIL_STYLE == "wire" else (0.018, 0.03))
 def layer_rods(F, frame):
     """The pins that hold each block to the wall, with their chrome feet/anchor discs."""
     sel = F.sel

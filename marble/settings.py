@@ -164,7 +164,7 @@ THEMES["pastel_glass"] = {**THEMES["pastel"], **dict( # slate plaster wall, past
     BG_BASE=122.0, BG_SPOT=18.0, BG_TINT=(0.94, 1.03, 1.11), SPOT_SIG=460.0,
     BG_CYCLE=None, BG_DIAG=0.22,
     SPILL_SIG=(48.0, 48.0), SPILL_UP=0.0, SPILL_GAIN=0.0, GLOW_HOLD=0.0, BLOOM=(7.0, 0.0, 70),
-    SHADOW_K=0.40, SHADOW_SOFT=3.8, SUN=(0.56, 0.62, -0.55), WALL_Y=0.58, ROD_COL=(136, 142, 152),
+    SHADOW_K=0.40, SHADOW_SOFT=3.2, SUN=(0.56, 0.62, -0.55), WALL_Y=0.34, ROD_COL=(136, 142, 152),
     ARMS=False, RAIL_K=1.0, RAIL_STYLE="wire", RAIL_DIP=0.055,
     INSTRUMENTS=False, DUST=False, TRAIL=False, SHADOW_STREAK=False,
     HIT_FX="caustic", BALL_BLUR=True, TURNTABLE_PROPS=True, NO_DECOR=True, WM_EMBOSS_DARK=True,
@@ -214,7 +214,7 @@ BLOCKS = {
                             ((184, 158, 228), (140, 116, 186)), ((222, 232, 114), (178, 188, 78)),
                             ((132, 208, 230), (92, 164, 188)), ((140, 222, 176), (98, 178, 134))],
                     cols=[(82, 178, 255), (104, 204, 255), (156, 138, 255)]),
-    "metalplate": dict(shape="rect", L=0.66, D=0.28, thick=1.15, lit="metalplate", detail=("rivets",),  # brushed dark gunmetal plate with mirror-chrome front bevel & rivets
+    "metalplate": dict(shape="rect", L=0.54, D=0.26, thick=1.15, lit="metalplate", detail=("rivets",),  # brushed dark gunmetal plate with mirror-chrome front bevel & rivets
                     body=((82, 88, 98), (44, 48, 56)),
                     cols=[(255, 142, 38), (255, 176, 58), (240, 108, 24)]),
     "drum":    dict(shape="disc", L=0.44, D=0.44, thick=2.4, lit="top",               # drum head

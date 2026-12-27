@@ -37,11 +37,11 @@ if A.logo:                                              # your own logo takes th
     elif _lg.shape[2] == 3: _lg = cv2.cvtColor(_lg, cv2.COLOR_BGR2BGRA)
     DECOR.append(_entry(Image.fromarray(_lg[..., [2, 1, 0, 3]]), wm_width*0.28, 0.62))
 elif _name:                                             # the handle, embossed into the wall
-    if WM_EMBOSS_DARK:                                  # extruded dark charcoal 3D wall text matching upper-left key light
-        tex = _txt(_name, 88, (20, 24, 30, 128), 34, 6, 8).filter(ImageFilter.GaussianBlur(5))
-        for k in range(5, 0, -1):
-            tex = Image.alpha_composite(tex, _txt(_name, 88, (36, 40, 48, 255), 34, k, int(round(k*1.2))))
-        DECOR.append(_entry(Image.alpha_composite(tex, _txt(_name, 88, (58, 64, 74, 255), 34)), wm_width*0.44, 0.88))
+    if WM_EMBOSS_DARK:                                  # subtle embossed slate-charcoal 3D wall text matching upper-left key light
+        tex = _txt(_name, 80, (28, 34, 42, 95), 34, 4, 5).filter(ImageFilter.GaussianBlur(4))
+        for k in range(3, 0, -1):
+            tex = Image.alpha_composite(tex, _txt(_name, 80, (50, 56, 66, 220), 34, k, int(round(k*1.1))))
+        DECOR.append(_entry(Image.alpha_composite(tex, _txt(_name, 80, (76, 84, 96, 255), 34)), wm_width*0.30, 0.45))
     else:
         tex = _txt(_name, 80, (8, 9, 14, 150), 30, 0, 8).filter(ImageFilter.GaussianBlur(6))
         for k in range(4, 0, -1): tex = Image.alpha_composite(tex, _txt(_name, 80, (52, 55, 70, 255), 30, k, int(round(k*1.5))))
