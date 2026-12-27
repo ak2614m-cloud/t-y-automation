@@ -1,4 +1,4 @@
-"""The ball: marble, glass, swirl and rainbow looks; spins with the roll, highlight stays top-left."""
+"""The ball: marble, glass, swirl, rainbow, pearl, and translucent refractive glass_swirl looks; spins with the roll, highlight stays top-left."""
 from .common import *
 
 # ---------- marble ball (pattern rotates with the roll, highlight stays top-left) ----------
@@ -20,7 +20,7 @@ bdiff = (0.32 + 0.68*np.clip(NV @ KEYL, 0, 1))*(0.60 + 0.40*np.sqrt(bzv))
 bal = balpha.ravel()[ins][:, None]
 BXI, BYI = bx.ravel()[ins], by.ravel()[ins]
 MC1, MC2, MVEIN = (np.array(c, np.float64) for c in BALL_COLS)
-# swirl ball: poured-paint colour bands (orange, yellow, aqua, cyan, blue, navy, purple, peach) and a few air bubbles
+# swirl ball: poured-paint colour bands and a few air bubbles
 RAINBOW = BALL_STYLE == "rainbow"                       # straight rainbow stripes instead of flowing paint, same glossy shell
 SWIRL = np.array(SWIRL_COLS or [(226, 34, 40), (250, 128, 24), (252, 212, 40), (40, 168, 70), (30, 96, 214), (122, 52, 170)] if RAINBOW else SWIRL_COLS or [(255, 125, 25), (255, 205, 70), (175, 235, 246), (55, 200, 235), (25, 100, 210), (20, 40, 100),
                                 (60, 205, 238), (140, 80, 195), (250, 165, 135)], np.float64)
@@ -28,17 +28,45 @@ _brng = np.random.default_rng(7)
 BUB_V = _brng.normal(size=(9, 3)); BUB_V /= np.linalg.norm(BUB_V, axis=1, keepdims=True)
 BUB_C = np.cos(_brng.uniform(0.05, 0.13, 9))            # cosine of each bubble's angular radius
 SHEEN = np.exp(-((BXI + 0.30)/0.42)**2 - ((BYI - 0.42)/0.26)**2)*75          # swirl/rainbow: broad soft window reflection
+# Curved studio softbox window reflection + opposite-side caustic glint for glass_swirl marbles
+_wx_g, _wy_g = (BXI + 0.34)/0.28, (BYI - 0.38 - 0.28*(BXI + 0.34))/0.17
+GS_WIN = np.clip((1.0 - np.hypot(_wx_g, _wy_g))/0.35, 0, 1)*185.0 + np.exp(-((BXI + 0.38)/0.14)**2 - ((BYI - 0.42)/0.10)**2)*125.0
+GS_EDGE = 1.0 - bzv
+GS_CAUST = np.exp(-((np.hypot(BXI, BYI) - 0.70)/0.15)**2)*np.clip(0.58*BXI - 0.72*BYI, 0, 1)**1.5*195.0
 SW_K = ((0.45 + 0.75*bdiff)*(1 - 0.30*(1 - bzv)**3))[:, None]; SW_ADD = badd*1.3   # their light and shade (fixed: the light does not turn)
 SWIRLS = [SWIRL] + ([np.array(BALL2_COLS, np.float64)] if BALL2_COLS else [])   # one colour set per ball
 SPR0 = np.zeros((bn, bn, 4), np.float32); SPR0[..., 3] = balpha
 c0 = np.array([bn/2 - 0.5, bn/2 - 0.5])
 
-def draw_ball(frame, fi, B, C, f_, r_, u_, zB, Rb, squash, SWIRL=SWIRL):
+def draw_ball(frame, fi, B, C, f_, r_, u_, zB, Rb, squash, SWIRL=SWIRL, alpha_scale=1.0, offset_px=None):
     SPR = SPR0.copy(); SPRf = SPR.reshape(-1, 4)       # own sprite per call: render threads must not share it
     rp = FOCAL*BALL_R/zB
     bq, _ = proj(B[None], C, f_, r_, u_); bxs, bys = float(bq[0, 0]), float(bq[0, 1])
+    if offset_px is not None:
+        bxs += float(offset_px[0]); bys += float(offset_px[1])
     q = NV @ (np.stack([r_, u_, -f_], 0) @ Rb)
-    if BALL_STYLE == "glass":                                      # glossy glass marble with a twisted coloured ribbon inside
+    if BALL_STYLE == "glass_swirl":                     # translucent refractive glass marble with flowing internal ribbons + window softbox + opposite caustic
+        p = q*2.0
+        p = p + 0.42*np.sin(2.0*p[:, [1, 2, 0]] + 1.5)
+        p = p + 0.25*np.sin(3.8*p[:, [2, 0, 1]] + 0.4)
+        # Two intertwined swirling ribbon bands inside clear tinted glass
+        d1 = np.abs(np.sin(2.3*p[:, 1] + 0.9*p[:, 0] + 0.5*p[:, 2]))
+        d2 = np.abs(np.sin(1.9*p[:, 0] - 1.1*p[:, 2] + 0.7*p[:, 1]))
+        rib_m = np.clip(1.0 - np.minimum(d1, d2*1.15)/0.44, 0.0, 1.0)
+        rib_m = rib_m*rib_m*(3.0 - 2.0*rib_m)
+        t = (0.95*p[:, 1] + 0.65*p[:, 0] + 0.45*np.sin(1.8*p[:, 2]))*1.9 % len(SWIRL)
+        i0 = t.astype(int); fr_ = t - i0; fr_ = fr_*fr_*(3.0 - 2.0*fr_)
+        rib_col = SWIRL[i0]*(1 - fr_)[:, None] + SWIRL[(i0 + 1) % len(SWIRL)]*fr_[:, None]
+        dom = SWIRL.mean(axis=0)                        # dominant glass tint (cool blue or warm amber)
+        body = (dom*0.62 + np.array([228.0, 236.0, 246.0])*0.38)*((0.80 + 0.22*bdiff)*(1.0 - 0.52*GS_EDGE**2.2))[:, None]
+        lit_rib = rib_col*((0.58 + 0.62*bdiff)*(1.0 - 0.28*GS_EDGE**2.5))[:, None]
+        add = GS_WIN + sp_**210*360.0 + sp_**24*82.0 + 48.0*GS_EDGE**2.2*np.clip(0.6*BYI - 0.5*BXI, 0, 1)
+        caust = GS_CAUST[:, None]*(0.45 + 0.55*(dom/np.maximum(dom.max(), 1.0)))
+        alpha = np.maximum(0.42 + 0.52*GS_EDGE**1.35, 0.90*rib_m)
+        rgbv = body*(1 - rib_m)[:, None] + lit_rib*rib_m[:, None] + add[:, None] + caust
+        SPRf[ins, 3] = np.clip(alpha + (add + GS_CAUST*0.5)/255.0, 0, 1)*bal[:, 0]*alpha_scale
+        SPRf[ins, :3] = np.clip(rgbv, 0, 255)*bal*alpha_scale
+    elif BALL_STYLE == "glass":                                      # glossy glass marble with a twisted coloured ribbon inside
         ax = (np.stack([r_, u_, -f_], 0) @ Rb)[:, 1]; ln = float(np.hypot(ax[0], ax[1])); dx, dy = ax[0]/(ln + 1e-9), ax[1]/(ln + 1e-9)
         al, ac = BXI*dx + BYI*dy, BYI*dx - BXI*dy       # along / across the ribbon, which spins with the ball
         Lh = 0.28 + 0.50*ln                             # the ribbon foreshortens when it points at the camera
@@ -53,11 +81,12 @@ def draw_ball(frame, fi, B, C, f_, r_, u_, zB, Rb, squash, SWIRL=SWIRL):
         caust = np.exp(-((np.hypot(BXI, BYI) - 0.70)/0.13)**2)*np.clip(0.55*BXI - 0.75*BYI, 0, 1)**1.5*230   # light gathered at the far side
         add = caust + sp_**180*380 + sp_**30*110 + 70*edge**2*np.clip(0.6*BYI - 0.5*BXI, 0, 1)   # + sharp and soft highlight, lit rim
         rgbv = (body*(1 - m)[:, None] + rib*m[:, None])*alpha[:, None] + add[:, None]
-        SPRf[ins, 3] = np.clip(alpha + add/255.0, 0, 1)*bal[:, 0]
-        SPRf[ins, :3] = np.clip(rgbv, 0, 255)*bal
+        SPRf[ins, 3] = np.clip(alpha + add/255.0, 0, 1)*bal[:, 0]*alpha_scale
+        SPRf[ins, :3] = np.clip(rgbv, 0, 255)*bal*alpha_scale
     elif BALL_STYLE == "pearl":                         # matte pastel ball: soft colours that turn with the roll, no glassy shine
         col = 255.0*(0.70 + 0.30*np.sin(2.4*q + np.array([0.5, 2.0, 4.0])))
-        SPRf[ins, :3] = np.clip(col*(0.52 + 0.48*bdiff)[:, None] + (sp_**14*26)[:, None], 0, 255)*bal
+        SPRf[ins, :3] = np.clip(col*(0.52 + 0.48*bdiff)[:, None] + (sp_**14*26)[:, None], 0, 255)*bal*alpha_scale
+        SPRf[ins, 3] *= alpha_scale
     elif BALL_STYLE in ("swirl", "rainbow"):            # flowing paint bands (or rainbow stripes) under a glossy glass shell
         p = q*2.0
         p = p + 0.45*np.sin(2.1*p[:, [1, 2, 0]] + 1.7)   # bend the bands twice so they flow instead of running straight
@@ -76,13 +105,15 @@ def draw_ball(frame, fi, B, C, f_, r_, u_, zB, Rb, squash, SWIRL=SWIRL):
             pane = np.clip((1 - np.maximum(np.abs(wx), np.abs(wy)))/0.25, 0, 1)*np.clip(np.minimum(np.abs(wx), np.abs(wy))/0.10, 0.35, 1)
             sheen = sheen*0.6 + 150*pane
         rgbv = col*SW_K + SW_ADD + sheen[:, None]
-        SPRf[ins, :3] = np.clip(rgbv, 0, 255)*bal
+        SPRf[ins, :3] = np.clip(rgbv, 0, 255)*bal*alpha_scale
+        SPRf[ins, 3] *= alpha_scale
     else:                                               # marble: two body colours with a vein, turning with the ball
         s1 = np.sin(5.0*q[:, 0] + 2.2*np.sin(3.0*q[:, 1] + 1.3*q[:, 2]) + 1.0)
         w_ = 0.5 + 0.5*s1; w_ = w_*w_*(3 - 2*w_)
         vein = np.exp(-(np.sin(4.0*q[:, 2] + 2.0*np.sin(2.5*q[:, 0]))/0.14)**2)
         rgbv = (MC1 + (MC2 - MC1)*w_[:, None] + MVEIN*vein[:, None]*0.45)*bdiff[:, None] + badd
-        SPRf[ins, :3] = np.clip(rgbv, 0, 255)*bal
+        SPRf[ins, :3] = np.clip(rgbv, 0, 255)*bal*alpha_scale
+        SPRf[ins, 3] *= alpha_scale
     A = np.eye(2)*(rp/BS); tsh = np.zeros(2)
     if squash[fi, 0] > 0.5:
         q2, _ = proj(np.array([B, B + squash[fi, 1:]*0.2]), C, f_, r_, u_)
@@ -111,4 +142,13 @@ RB_ALL = [spin(om) for _, om, _ in BALLS]             # one spin history per bal
 
 def layer_ball(F, frame, j=0):
     pos, zB = F.BS[j]
-    draw_ball(frame, F.fi, pos, F.C, F.f, F.r, F.u, zB, RB_ALL[j][F.fi], BALLS[j][2], SWIRLS[j % len(SWIRLS)])
+    sw = SWIRLS[j % len(SWIRLS)]
+    if BALL_BLUR and F.fi > 0:                          # natural directional motion blur on fast arcs (no glowing ribbon)
+        prev_p = BALLS[j][0][F.fi - 1]
+        cur_q, _ = F.PJ(pos[None]); prv_q, _ = F.PJ(prev_p[None])
+        dpx = prv_q[0] - cur_q[0]
+        spd = float(np.hypot(dpx[0], dpx[1]))
+        if spd > 8.0*S:
+            for frac, al in ((0.68, 0.08), (0.44, 0.14), (0.22, 0.22)):
+                draw_ball(frame, F.fi, pos, F.C, F.f, F.r, F.u, zB, RB_ALL[j][F.fi], BALLS[j][2], sw, alpha_scale=al, offset_px=dpx*frac)
+    draw_ball(frame, F.fi, pos, F.C, F.f, F.r, F.u, zB, RB_ALL[j][F.fi], BALLS[j][2], sw)

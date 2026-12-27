@@ -1,7 +1,7 @@
-"""Background: wall gradient + spotlight + light spill, tile lines, embossed watermark."""
+"""Background: wall gradient + spotlight + light spill, plaster/panel textures, tile lines, embossed watermark."""
 from .common import *
 
-# ---------- V5 studio background (blackish wall + spotlight + light spill) ----------
+# ---------- V5 studio background (wall + spotlight + optional light spill) ----------
 BG_TINT   = np.array(BG_TINT, np.float32)           # wall values come from THEMES at the top
 SPOT_SIG  = SPOT_SIG*S                              # spotlight radius (quarter-res pixels, as in V5)
 SPILL_SX, SPILL_SY = SPILL_SIG[0]*S, SPILL_SIG[1]*S # light-spill radius around each hit plank
@@ -36,10 +36,16 @@ if A.logo:                                              # your own logo takes th
     elif _lg.shape[2] == 3: _lg = cv2.cvtColor(_lg, cv2.COLOR_BGR2BGRA)
     DECOR.append(_entry(Image.fromarray(_lg[..., [2, 1, 0, 3]]), wm_width*0.28, 0.62))
 elif _name:                                             # the handle, embossed into the wall
-    tex = _txt(_name, 80, (8, 9, 14, 150), 30, 0, 8).filter(ImageFilter.GaussianBlur(6))
-    for k in range(4, 0, -1): tex = Image.alpha_composite(tex, _txt(_name, 80, (52, 55, 70, 255), 30, k, int(round(k*1.5))))
-    _ink, _op = ((34, 36, 44, 255), 0.80) if BG_BASE > 150 else ((120, 124, 140, 255), 0.62)   # light wall: dark ink, or the handle cannot be read
-    DECOR.append(_entry(Image.alpha_composite(tex, _txt(_name, 80, _ink, 30)), wm_width/2, _op))
+    if WM_EMBOSS_DARK:                                  # extruded dark charcoal 3D wall text matching upper-left key light
+        tex = _txt(_name, 88, (20, 24, 30, 128), 34, 6, 8).filter(ImageFilter.GaussianBlur(5))
+        for k in range(5, 0, -1):
+            tex = Image.alpha_composite(tex, _txt(_name, 88, (36, 40, 48, 255), 34, k, int(round(k*1.2))))
+        DECOR.append(_entry(Image.alpha_composite(tex, _txt(_name, 88, (58, 64, 74, 255), 34)), wm_width*0.44, 0.88))
+    else:
+        tex = _txt(_name, 80, (8, 9, 14, 150), 30, 0, 8).filter(ImageFilter.GaussianBlur(6))
+        for k in range(4, 0, -1): tex = Image.alpha_composite(tex, _txt(_name, 80, (52, 55, 70, 255), 30, k, int(round(k*1.5))))
+        _ink, _op = ((34, 36, 44, 255), 0.80) if BG_BASE > 150 else ((120, 124, 140, 255), 0.62)   # light wall: dark ink, or the handle cannot be read
+        DECOR.append(_entry(Image.alpha_composite(tex, _txt(_name, 80, _ink, 30)), wm_width/2, _op))
 if os.path.isdir(A.decor):                              # your own artwork, in file-name order
     for _f in sorted(glob.glob(os.path.join(A.decor, "*"))):
         _im = cv2.imread(_f, cv2.IMREAD_UNCHANGED)
@@ -49,7 +55,7 @@ if os.path.isdir(A.decor):                              # your own artwork, in f
         DECOR.append(_entry(Image.fromarray(_im[..., [2, 1, 0, 3]]), wm_width*0.30))
     if len(DECOR) < 2: sys.exit(f"ERROR: no readable images in the decoration folder '{A.decor}'")
 elif A.decor not in ("", "none"): sys.exit(f"ERROR: --decor must be a folder of images, 'none', or empty (got '{A.decor}')")
-elif A.decor == "":
+elif A.decor == "" and not NO_DECOR:
     c1, c2, c3 = _DC[0], _DC[1 % len(_DC)], _DC[2 % len(_DC)]; WH = (245, 246, 252, 255)
     def canvas(w, h): im = Image.new("RGBA", (w, h), (0, 0, 0, 0)); return im, ImageDraw.Draw(im)
     def note(d, x, y, k=1.0, fill=WH):                 # one music note: head, stem, flag
@@ -87,24 +93,29 @@ elif A.decor == "":
               _entry(_glow(eq, c3, 12), wm_width*0.24, 0.95, True), _entry(poly(40, 150, c3), small, 1.0, True, 1),
               _entry(ky, wm_width*0.20, 1.0, False, 1), _entry(poly(5, 150, c1), small, 1.0, True, 1)]
 HAS_WM = bool(DECOR)
-if WALL_GRAIN:                                          # surface texture: fine grain + soft blotches, repeating every GTS pixels
+TEX_ON = bool(WALL_GRAIN or WALL_PLASTER)
+if TEX_ON:                                              # world-locked tileable wall texture (panelled metal OR seamless fine-grain plaster)
     GTS = int(round(1024*S)); _g = np.random.default_rng(3)
     def _noise(sig):
         n = cv2.GaussianBlur(np.tile(_g.standard_normal((GTS, GTS)).astype(np.float32), (3, 3)), (0, 0), sig)[GTS:2*GTS, GTS:2*GTS]
         return n/n.std()
-    _t = 128.0*(1.0 + WALL_GRAIN*(0.07*_noise(0.8*S) + 0.05*_noise(4.0*S) + 0.07*_noise(60.0*S)))
-    _k, _w = GTS//2, max(1, int(round(3*S)))            # wall panels: a seam every half repeat, staggered like brickwork, a rivet in each corner
-    for _r in (0, _k):
-        _t[_r:_r + _w] *= 0.48; _t[_r + _w:_r + 2*_w] *= 1.14
-        for _c in ((0, _k) if _r == 0 else (_k//2, _k//2 + _k)):
-            _t[_r:_r + _k, _c:_c + _w] *= 0.48; _t[_r:_r + _k, _c + _w:_c + 2*_w] *= 1.14
-            for _dy, _dx in ((5, 5), (5, -5), (-5, 5), (-5, -5)):
-                cv2.circle(_t, ((_c + int(_dx*4*S)) % GTS, (_r + int(_dy*4*S)) % GTS), max(2, int(4*S)), 96.0, -1, cv2.LINE_AA)
+    if WALL_GRAIN:
+        _t = 128.0*(1.0 + WALL_GRAIN*(0.07*_noise(0.8*S) + 0.05*_noise(4.0*S) + 0.07*_noise(60.0*S)))
+        _k, _w = GTS//2, max(1, int(round(3*S)))        # wall panels: a seam every half repeat, staggered like brickwork, a rivet in each corner
+        for _r in (0, _k):
+            _t[_r:_r + _w] *= 0.48; _t[_r + _w:_r + 2*_w] *= 1.14
+            for _c in ((0, _k) if _r == 0 else (_k//2, _k//2 + _k)):
+                _t[_r:_r + _k, _c:_c + _w] *= 0.48; _t[_r:_r + _k, _c + _w:_c + 2*_w] *= 1.14
+                for _dy, _dx in ((5, 5), (5, -5), (-5, 5), (-5, -5)):
+                    cv2.circle(_t, ((_c + int(_dx*4*S)) % GTS, (_r + int(_dy*4*S)) % GTS), max(2, int(4*S)), 96.0, -1, cv2.LINE_AA)
+        VIG = (1.0 - 0.22*WALL_GRAIN*np.clip(((QX[None, :]/QW - 0.5)**2 + (QY[:, None]/QH - 0.5)**2)/0.5, 0, 1))[..., None].astype(np.float32)
+    else:                                               # seamless fine-grain matte plaster (no grid seams, no rivets)
+        _t = 128.0*(1.0 + WALL_PLASTER*(0.036*_noise(0.75*S) + 0.022*_noise(2.8*S) + 0.018*_noise(22.0*S)))
+        VIG = (1.0 - 0.14*WALL_PLASTER*np.clip(((QX[None, :]/QW - 0.5)**2 + (QY[:, None]/QH - 0.5)**2)/0.55, 0, 1))[..., None].astype(np.float32)
     GRAIN = np.tile(np.clip(_t, 0, 255).astype(np.uint8), (6, 4))   # enough repeats to cover the whole view
     G_PX = FOCAL/(CAM_D + WALL_Y); G_KZ, G_SH = 1.0, 0.0                # wall pixels per metre
     if LOOP_D is not None:                              # looped: a whole number of texture repeats per loop
         G_KZ = max(1, round(-G_PX*LOOP_D[2]/GTS))*GTS/(-G_PX*LOOP_D[2]); G_SH = LOOP_D[0]/LOOP_D[2]
-    VIG = (1.0 - 0.22*WALL_GRAIN*np.clip(((QX[None, :]/QW - 0.5)**2 + (QY[:, None]/QH - 0.5)**2)/0.5, 0, 1))[..., None].astype(np.float32)
 
 def layer_wall(F):
     """Wall gradient with the spotlight that follows the ball, plus coloured light spill behind lit blocks."""
@@ -118,20 +129,24 @@ def layer_wall(F):
         ramp = 1.0 + BG_DIAG*(QX[None, :]/QW - QY[:, None]/QH)
         bgq = ((ramp + BG_SPOT/BG_BASE*np.outer(gys, gxs))[..., None]*(cols[i]*(1 - w) + cols[(i + 1) % len(cols)]*w)
                + 70.0*np.clip(ramp - 1.15, 0, None)[..., None])
-    lk = np.where(F.is_lit)[0]
-    if len(lk):
-        sp2, zsp = PJ(spill_w[sel[lk]])
-        mrg = 3.0*max(SPILL_SX, SPILL_SY)*4.0
-        on = ((zsp > 0.3) & (sp2[:, 0] > -mrg) & (sp2[:, 0] < W + mrg) &
-              (sp2[:, 1] > -mrg) & (sp2[:, 1] < H + mrg))
-        if on.any():
-            lk = lk[on]; sp2 = sp2[on]
-            GXs = np.exp(-(QX[None, :] - sp2[:, 0:1]/4.0)**2/(2.0*SPILL_SX**2)).astype(np.float32)
-            GYs = np.exp(-(QY[None, :] - (sp2[:, 1:2]/4.0 - SPILL_UP*SPILL_SY))**2/(2.0*SPILL_SY**2)).astype(np.float32)
-            wcol = (GGL[sel[lk]]*(0.22 + 0.44*np.exp(-3.0*since[lk]))[:, None]*SPILL_GAIN).astype(np.float32)
-            spill = np.stack([(GYs*wcol[:, c:c+1]).T @ GXs for c in range(3)], axis=-1)
-            bgq = bgq + 128.0*(1.0 - np.exp(-spill/128.0))           # V5 soft clamp
-    if not WALL_GRAIN: return cv2.resize(np.clip(bgq, 0, 255).astype(np.uint8), (W, H), interpolation=cv2.INTER_LINEAR)
+    elif BG_DIAG:                                       # subtle upper-left -> lower-right soft key-light ramp
+        ramp = 1.0 + BG_DIAG*(0.5 - QX[None, :]/QW + 0.5 - QY[:, None]/QH)*0.5
+        bgq = bgq*ramp[..., None]
+    if SPILL_GAIN > 0:
+        lk = np.where(F.is_lit)[0]
+        if len(lk):
+            sp2, zsp = PJ(spill_w[sel[lk]])
+            mrg = 3.0*max(SPILL_SX, SPILL_SY)*4.0
+            on = ((zsp > 0.3) & (sp2[:, 0] > -mrg) & (sp2[:, 0] < W + mrg) &
+                  (sp2[:, 1] > -mrg) & (sp2[:, 1] < H + mrg))
+            if on.any():
+                lk = lk[on]; sp2 = sp2[on]
+                GXs = np.exp(-(QX[None, :] - sp2[:, 0:1]/4.0)**2/(2.0*SPILL_SX**2)).astype(np.float32)
+                GYs = np.exp(-(QY[None, :] - (sp2[:, 1:2]/4.0 - SPILL_UP*SPILL_SY))**2/(2.0*SPILL_SY**2)).astype(np.float32)
+                wcol = (GGL[sel[lk]]*(0.22 + 0.44*np.exp(-3.0*since[lk]))[:, None]*SPILL_GAIN).astype(np.float32)
+                spill = np.stack([(GYs*wcol[:, c:c+1]).T @ GXs for c in range(3)], axis=-1)
+                bgq = bgq + 128.0*(1.0 - np.exp(-spill/128.0))           # V5 soft clamp
+    if not TEX_ON: return cv2.resize(np.clip(bgq, 0, 255).astype(np.uint8), (W, H), interpolation=cv2.INTER_LINEAR)
     out = cv2.resize(np.clip(bgq*VIG, 0, 255).astype(np.uint8), (W, H), interpolation=cv2.INTER_LINEAR)
     Cw = F.C + F.f*((WALL_Y - F.C[1])/F.f[1])           # the wall point the camera looks at
     P4 = Cw + np.array([[-3.5, 0, 5.0], [3.5, 0, 5.0], [3.5, 0, -7.0], [-3.5, 0, -7.0]])   # a wall rectangle that covers the view
@@ -162,6 +177,7 @@ def layer_tiles(F, frame):
 
 def layer_watermark(F, frame, shade=None):
     """Draw the wall decorations at their fixed spots, in turn."""
+    if not len(DECOR): return
     for i, (wx, wz) in enumerate(wms):
         if abs(wz - F.B[2]) > 9: continue
         k = i % WM_N; d = DECOR[k % len(DECOR)]; hw = d["hw"]; hh = hw*d["tex"].shape[0]/d["tex"].shape[1]

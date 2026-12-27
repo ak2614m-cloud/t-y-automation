@@ -1,12 +1,214 @@
-"""Scene props: speaker boxes on shelves, one per instrument section."""
+"""Scene props: speaker boxes on shelves (--props), or circular turntable pedestals with oscillating music figurines (TURNTABLE_PROPS)."""
 from .common import *
 
-# ===== PROPS: speaker boxes on small shelves, one per instrument section, placed clear of the ball's path =====
+# ===== CLASSIC SPEAKER PROPS (used when --props is passed on standard themes) =====
 PROP_COLS = [(215, 40, 190), (40, 50, 210), (215, 210, 50), (40, 170, 60)]
 NRM6 = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], np.float64)
 SPK_H, SHELF_H = np.array([0.20, 0.15, 0.26]), np.array([0.30, 0.17, 0.025])
 PROP_L = []
-if PROPS:
+
+# ===== TURNTABLE PEDESTAL PROPS (auto-enabled on pastel_glass; supports drop-in PNG sprites + built-in multi-angle figurines) =====
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_PROP_DIRS = [os.path.join(_REPO_ROOT, "props_assets"), os.path.join(_REPO_ROOT, "assets", "props")]
+SHELF_R = 0.26
+_BRACKET_DROP = 0.32
+_ELBOW_R = 0.09
+_FIG_H = {"robot": 0.54, "gramophone": 0.48}
+_YAW_ANGLES = np.linspace(-22.0, 22.0, 13)
+_SPRITE_CACHE = {}
+_CUSTOM_PNG = {}
+
+def _find_custom_png(kind):
+    names = ("robot_mascot.png", "robot.png") if kind == "robot" else ("gramophone.png",)
+    for d in _PROP_DIRS:
+        for nm in names:
+            p = os.path.join(d, nm)
+            if os.path.isfile(p): return p
+    return None
+
+def _make_robot_sprite(yaw_deg):
+    """Stylized matte-white & pastel-teal mini musical robot mascot with coral-orange headphones (RGB RGBA)."""
+    W0, H0 = 320, 380
+    im = Image.new("RGBA", (W0, H0), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    px = float(np.sin(np.radians(yaw_deg)))               # parallax offset as turntable rotates left-center-right
+    cx = 160.0
+    # Soft contact shadow on turntable deck
+    d.ellipse((98, 336, 222, 366), fill=(18, 22, 28, 115))
+    # Legs & stubby rounded feet
+    for side in (-1, 1):
+        lx = cx + side*28 + px*4
+        d.rounded_rectangle((lx - 17, 294, lx + 17, 344), 12, fill=(214, 220, 226, 255))
+        d.rounded_rectangle((lx - 20, 326, lx + 20, 352), 13, fill=(234, 238, 242, 255))
+        d.rounded_rectangle((lx - 18, 338, lx + 18, 352), 9, fill=(116, 184, 180, 255))
+    # Torso (matte white + pastel teal chest plate + subtle upper-left highlight)
+    tx = cx + px*5
+    d.rounded_rectangle((tx - 54, 206, tx + 54, 304), 30, fill=(236, 240, 244, 255))
+    d.rounded_rectangle((tx - 46, 212, tx + 18, 296), 24, fill=(246, 248, 250, 120))
+    d.rounded_rectangle((tx - 42 + px*5, 224, tx + 42 + px*5, 284), 18, fill=(118, 188, 184, 255))
+    # Tiny gold chest accent dial & buttons
+    dx = tx + px*8
+    d.ellipse((dx - 11, 244, dx + 11, 266), fill=(218, 178, 86, 255))
+    d.ellipse((dx - 6, 249, dx + 6, 261), fill=(248, 232, 180, 255))
+    d.ellipse((dx - 26, 250, dx - 18, 258), fill=(238, 122, 98, 255))
+    d.ellipse((dx + 18, 250, dx + 26, 258), fill=(238, 122, 98, 255))
+    # Arms
+    for side in (-1, 1):
+        ax = tx + side*62 - side*(px*side*6)
+        d.rounded_rectangle((ax - 15, 214, ax + 15, 276), 14, fill=(228, 234, 238, 255))
+        d.ellipse((ax - 14, 260, ax + 14, 286), fill=(238, 118, 96, 255))
+    # Neck ring
+    d.rounded_rectangle((cx - 24 + px*4, 192, cx + 24 + px*4, 212), 8, fill=(112, 178, 176, 255))
+    # Headphone earcups (draw far cup behind head, near cup in front)
+    hx = cx + px*8
+    far_side = -1 if px >= 0 else 1
+    def _earcup(side, behind):
+        ex = hx + side*78 - (px*10 if behind else -px*4)
+        col_c = (206, 92, 74, 255) if behind else (240, 118, 94, 255)
+        col_pad = (58, 64, 72, 255)
+        d.rounded_rectangle((ex - 18, 102, ex + 18, 166), 16, fill=col_pad)
+        d.rounded_rectangle((ex - 16 + side*5, 108, ex + 16 + side*5, 160), 14, fill=col_c)
+        if not behind:
+            d.ellipse((ex - 6 + side*8, 124, ex + 8 + side*8, 144), fill=(246, 224, 190, 255))
+            d.line([(ex - 4 + side*6, 113), (ex - 4 + side*6, 128)], fill=(255, 210, 196, 220), width=4)
+    _earcup(far_side, True)
+    # Headphone headband arch
+    d.arc((hx - 82, 34, hx + 82, 200), 192, 348, fill=(238, 116, 94, 255), width=16)
+    d.arc((hx - 82, 34, hx + 82, 200), 205, 315, fill=(252, 176, 156, 180), width=5)
+    # Rounded matte-white helmet head
+    d.rounded_rectangle((hx - 74, 62, hx + 74, 196), 58, fill=(238, 240, 244, 255))
+    d.ellipse((hx - 58, 72, hx + 22, 130), fill=(252, 253, 255, 150))   # soft upper-left studio sheen
+    # Subtle side shadow crescent
+    d.arc((hx - 72, 64, hx + 72, 194), 310, 95, fill=(184, 194, 206, 130), width=10)
+    # Curved dark glass visor + cyan eyes & smile (shifted with yaw parallax)
+    vx = hx + px*20
+    d.rounded_rectangle((vx - 50, 96, vx + 50, 166), 28, fill=(32, 42, 50, 255))
+    # Eyes + smile
+    for side in (-1, 1):
+        ex = vx + side*20 + px*3
+        d.ellipse((ex - 7, 119, ex + 7, 135), fill=(116, 240, 252, 255))
+        d.ellipse((ex - 3, 121, ex + 2, 126), fill=(235, 255, 255, 255))
+    d.arc((vx - 14 + px*3, 128, vx + 14 + px*3, 150), 15, 165, fill=(116, 240, 252, 255), width=4)
+    # Glossy diagonal reflection across visor
+    d.polygon([(vx - 36, 102), (vx - 16, 102), (vx - 40, 148), (vx - 48, 140)], fill=(255, 255, 255, 62))
+    # Near headphone earcup on top
+    _earcup(-far_side, False)
+    return np.asarray(im, dtype=np.float32)
+
+def _make_gramophone_sprite(yaw_deg):
+    """Stylized miniature brass gramophone with cream-gold plinth, dark vinyl record, and coral-cream flared horn (RGB RGBA)."""
+    W0, H0 = 320, 380
+    im = Image.new("RGBA", (W0, H0), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    px = float(np.sin(np.radians(yaw_deg)))
+    cx = 160.0
+    # Contact shadow on turntable
+    d.ellipse((86, 336, 234, 366), fill=(18, 22, 28, 120))
+    # Brass corner feet
+    for side in (-1, 1):
+        d.ellipse((cx + side*62 - 11 + px*4, 334, cx + side*62 + 11 + px*4, 352), fill=(186, 146, 66, 255))
+    # Stepped cream-and-gold cabinet plinth
+    bx = cx + px*4
+    d.rounded_rectangle((bx - 76, 266, bx + 76, 342), 12, fill=(224, 212, 188, 255))
+    d.rounded_rectangle((bx - 76, 266, bx + 76, 284), 8, fill=(208, 168, 86, 255))
+    d.rounded_rectangle((bx - 76, 326, bx + 76, 342), 6, fill=(192, 152, 72, 255))
+    d.rounded_rectangle((bx - 64, 290, bx + 18, 320), 6, fill=(242, 234, 216, 140))
+    # Side crank handle
+    crx = bx + 74
+    d.line([(crx, 304), (crx + 20, 304), (crx + 24, 290)], fill=(196, 156, 74, 255), width=6)
+    d.ellipse((crx + 19, 280, crx + 31, 292), fill=(140, 86, 62, 255))
+    # Mini dark spinning vinyl record + grooves + coral label
+    d.ellipse((bx - 62, 234, bx + 62, 276), fill=(26, 28, 34, 255), outline=(66, 68, 76, 255), width=2)
+    for r in (48, 38, 28):
+        d.ellipse((bx - r, 255 - int(r*0.33), bx + r, 255 + int(r*0.33)), outline=(52, 54, 62, 255), width=1)
+    d.ellipse((bx - 16, 248, bx + 16, 262), fill=(232, 130, 108, 255))
+    d.ellipse((bx - 3, 252, bx + 3, 258), fill=(224, 194, 118, 255))
+    # Tonearm
+    d.line([(bx - 42 + px*5, 252), (bx - 22, 258), (bx - 8, 253)], fill=(214, 178, 96, 255), width=4)
+    # Curved brass gooseneck tube rising behind the record
+    tx = cx - 34 + px*14
+    neck = [(tx, 250), (tx - 16, 224), (tx - 24, 188), (tx - 12, 154), (tx + 12, 136)]
+    d.line(neck, fill=(176, 136, 58, 255), width=18, joint="curve")
+    d.line(neck, fill=(232, 196, 108, 255), width=8, joint="curve")
+    # Flared coral-and-cream bell horn sweeping right-upward
+    hx = cx + 28 + px*22; hy = 114
+    outer = [(tx + 6, 138), (hx - 54, hy - 44), (hx + 22, hy - 68), (hx + 66, hy - 14),
+             (hx + 46, hy + 48), (hx - 14, hy + 62), (tx + 14, 142)]
+    d.polygon(outer, fill=(232, 138, 118, 255))
+    # Horn mouth ellipse (alternating coral & cream petals)
+    mx, my, rx, ry = hx + 22, hy - 2, 52, 62
+    for k, col in enumerate(((244, 226, 198, 255), (232, 138, 118, 255))*4):
+        d.pieslice((mx - rx, my - ry, mx + rx, my + ry), k*45 - 20, k*45 + 25, fill=col)
+    # Darker inner horn throat depth + glossy highlight
+    d.ellipse((mx - rx + 14, my - ry + 18, mx + rx - 14, my + ry - 18), fill=(156, 78, 66, 255))
+    d.ellipse((mx - rx + 26, my - ry + 32, mx + rx - 22, my + ry - 26), fill=(86, 42, 36, 255))
+    d.ellipse((mx - rx, my - ry, mx + rx, my + ry), outline=(218, 178, 96, 255), width=5)
+    d.arc((mx - rx + 6, my - ry + 6, mx + rx - 6, my + ry - 6), 190, 295, fill=(255, 246, 228, 180), width=6)
+    return np.asarray(im, dtype=np.float32)
+
+def _init_turntable_sprites():
+    for kind in ("robot", "gramophone"):
+        p = _find_custom_png(kind)
+        if p is not None:
+            raw = cv2.imread(p, cv2.IMREAD_UNCHANGED)
+            if raw is not None:
+                if raw.ndim == 2: raw = cv2.cvtColor(raw, cv2.COLOR_GRAY2BGRA)
+                elif raw.shape[2] == 3: raw = cv2.cvtColor(raw, cv2.COLOR_BGR2BGRA)
+                _CUSTOM_PNG[kind] = raw[..., [2, 1, 0, 3]].astype(np.float32)
+                continue
+        fn = _make_robot_sprite if kind == "robot" else _make_gramophone_sprite
+        _SPRITE_CACHE[kind] = [fn(float(a)) for a in _YAW_ANGLES]
+
+if TURNTABLE_PROPS:
+    _init_turntable_sprites()
+    _ob = np.vstack([b[0][:, [0, 2]] for b in BALLS] + [pc[:, [0, 2]]] + [r["pts"][:, [0, 2]] for r in rails])
+    _z_top = float(CTR[:, 2].max()) - 0.8
+    _z_bot = float(CTR[:, 2].min()) + 0.8
+    _z_step = max(4.2, (_z_top - _z_bot)/max(2.0, min(6.0, round((_z_top - _z_bot)/4.8))))
+    _zs = list(np.arange(_z_top, _z_bot - 0.1, -_z_step))
+    if not _zs: _zs = [float(CTR[len(CTR)//2, 2])]
+    _placed = []
+    for _j, _zt in enumerate(_zs):
+        _kind = "robot" if _j % 2 == 0 else "gramophone"
+        _side = 1.0 if _kind == "robot" else -1.0
+        _k = int(np.argmin(np.abs(CTR[:, 2] - _zt)))
+        _p0 = CTR[_k]
+        _dz_cands = (0.65, 0.95, 0.35, -0.25) if _side > 0 else (-0.65, -0.95, -0.35, 0.25)
+        _dx_cands = (1.18, 1.38, 1.62, 1.88, 2.15)
+        _found = None
+        for _min_clr in (0.85, 0.62):
+            for _dz in _dz_cands:
+                for _dx in _dx_cands:
+                    _px = float(_p0[0] + _side*_dx); _pz = float(_p0[2] + _dz)
+                    if np.hypot(_ob[:, 0] - _px, _ob[:, 1] - _pz).min() < _min_clr: continue
+                    if any(np.hypot(_px - qx, _pz - qz) < 1.6 for qx, qz in _placed): continue
+                    _found = (_px, _pz); break
+                if _found: break
+            if _found: break
+        if _found is None: continue
+        _px, _pz = _found; _placed.append((_px, _pz))
+        _c = np.array([_px, WALL_Y - SHELF_R - 0.08, _pz], np.float64)
+        _fh = _FIG_H[_kind]
+        _ring_w = np.vstack([
+            _c + np.array([0.0, 0.0, -0.05]) + SHELF_R*(np.cos(ang)[:, None]*np.array([1, 0, 0]) + np.sin(ang)[:, None]*np.array([0, 1, 0])),
+            _c + np.array([0.0, 0.0, 0.03]) + SHELF_R*(np.cos(ang)[:, None]*np.array([1, 0, 0]) + np.sin(ang)[:, None]*np.array([0, 1, 0])),
+            np.array([[_c[0] - 0.14, _c[1], _c[2] + 0.04], [_c[0] + 0.14, _c[1], _c[2] + 0.04],
+                      [_c[0] - 0.13, _c[1], _c[2] + _fh], [_c[0] + 0.13, _c[1], _c[2] + _fh]]),
+        ])
+        _t_arc = np.linspace(0.0, np.pi/2, 7)
+        _arm = np.vstack([
+            [[_c[0], WALL_Y, _c[2] - _BRACKET_DROP]],
+            np.stack([np.full(7, _c[0]), _c[1] + _ELBOW_R*(1.0 - np.sin(_t_arc)), _c[2] - _BRACKET_DROP + _ELBOW_R*(1.0 - np.cos(_t_arc))], 1),
+            [[_c[0], _c[1], _c[2] - 0.04]],
+        ])
+        PROP_L.append(dict(kind="turntable", fig=_kind, c=_c, arm=_arm, arm_w=to_wall(_arm),
+                           flange=np.array([_c[0], WALL_Y, _c[2] - _BRACKET_DROP]),
+                           phase=_j*1.7, wall=to_wall(_ring_w)))
+    if LOOP_D is not None:
+        PROP_L += [dict(p, c=p["c"] + s*LOOP_D, arm=p["arm"] + s*LOOP_D, arm_w=p["arm_w"] + s*LOOP_D,
+                        flange=p["flange"] + s*LOOP_D, wall=p["wall"] + s*LOOP_D)
+                   for s in (-1, 1) for p in list(PROP_L)]
+elif PROPS:
     _ob = np.vstack([b[0][:, [0, 2]] for b in BALLS] + [pc[:, [0, 2]]] + [r["pts"][:, [0, 2]] for r in rails])
     for _j, _ts in enumerate(np.r_[0.0, sec_t]):
         _p0 = CTR[min(N_FRAMES - 1, int((_ts + 1.0)*FPS))]
@@ -15,11 +217,83 @@ if PROPS:
             if np.hypot(_ob[:, 0] - _c[0], _ob[:, 1] - _c[2]).min() > 0.85:
                 _cs = _c - np.array([0.0, 0.0, SPK_H[2] + SHELF_H[2]])
                 _all = np.vstack([_c + SIGNS*SPK_H, _cs + SIGNS*SHELF_H])
-                PROP_L.append(dict(c=_c, cs=_cs, col=f3(*PROP_COLS[_j % len(PROP_COLS)]), wall=to_wall(_all)))
+                PROP_L.append(dict(kind="speaker", c=_c, cs=_cs, col=f3(*PROP_COLS[_j % len(PROP_COLS)]), wall=to_wall(_all)))
                 break
+    if LOOP_D is not None:                                  # looped: the props repeat one loop higher and lower
+        PROP_L += [dict(p, c=p["c"] + s*LOOP_D, cs=p["cs"] + s*LOOP_D, wall=p["wall"] + s*LOOP_D) for s in (-1, 1) for p in PROP_L]
 
-if LOOP_D is not None:                                  # looped: the props repeat one loop higher and lower
-    PROP_L += [dict(p, c=p["c"] + s*LOOP_D, cs=p["cs"] + s*LOOP_D, wall=p["wall"] + s*LOOP_D) for s in (-1, 1) for p in PROP_L]
+def _draw_cylinder_layer(frame, F, c, r, z0, z1, c_side_hi, c_side_lo, c_top_hi, c_top_lo):
+    """3D shaded circular disc layer sitting horizontally in the XY plane."""
+    K = 36
+    th = np.linspace(0, 2*np.pi, K, endpoint=False)
+    ring_xy = np.stack([r*np.cos(th), r*np.sin(th)], 1)
+    bot3 = np.column_stack([c[0] + ring_xy[:, 0], c[1] + ring_xy[:, 1], np.full(K, c[2] + z0)])
+    top3 = np.column_stack([c[0] + ring_xy[:, 0], c[1] + ring_xy[:, 1], np.full(K, c[2] + z1)])
+    qb, _ = F.PJ(bot3); qt, _ = F.PJ(top3)
+    normals = np.column_stack([np.cos(th), np.sin(th), np.zeros(K)])
+    mid = 0.5*(bot3 + top3)
+    vis = np.einsum('kj,kj->k', normals, F.C - mid) > 0
+    for j in np.nonzero(vis)[0]:
+        j2 = (j + 1) % K
+        sh = 0.45 + 0.55*max(0.0, float(normals[j] @ LIGHT))
+        grad_face(frame, np.array([qt[j], qt[j2], qb[j2], qb[j]]), c_side_hi*sh, c_side_lo*sh, None, 0.14)
+    if F.C[2] > c[2] + z1:
+        grad_face(frame, qt, c_top_hi, c_top_lo, None, 0.10)
+    else:
+        grad_face(frame, qb, c_side_lo*0.65, c_side_lo*0.48, None, 0.0)
+
+def _composite_rgba(frame, rgba, cx, by, target_h):
+    sh0, sw0 = rgba.shape[:2]
+    th = max(8, int(round(target_h)))
+    tw = max(8, int(round(sw0*th/sh0)))
+    spr = cv2.resize(rgba, (tw, th), interpolation=cv2.INTER_AREA if th < sh0 else cv2.INTER_LINEAR)
+    x0 = int(round(cx - tw*0.5)); y0 = int(round(by - th*0.92))
+    x1 = x0 + tw; y1 = y0 + th
+    dx0 = max(0, x0); dy0 = max(0, y0); dx1 = min(W, x1); dy1 = min(H, y1)
+    if dx1 <= dx0 or dy1 <= dy0: return
+    sub = spr[dy0 - y0:dy1 - y0, dx0 - x0:dx1 - x0]
+    a = sub[..., 3:4]/255.0
+    roi = frame[dy0:dy1, dx0:dx1].astype(np.float32)
+    frame[dy0:dy1, dx0:dx1] = np.clip(roi*(1.0 - a) + sub[..., :3]*a, 0, 255).astype(np.uint8)
+
+def _draw_turntable_prop(frame, F, p):
+    c = p["c"]
+    # 1) Wall flange disc + bent L-shaped chrome bracket
+    fq, fz = F.PJ(p["flange"][None])
+    if fz[0] > 0.3:
+        rr = max(2*SUB, int(FOCAL*0.048/fz[0]*SUB))
+        cx_f, cy_f = int(fx(fq[0])[0]), int(fx(fq[0])[1])
+        cv2.circle(frame, (cx_f, cy_f), int(rr*1.12), (68, 74, 84), -1, AA, SHIFT)
+        cv2.circle(frame, (cx_f, cy_f), rr, (192, 198, 208), -1, AA, SHIFT)
+        cv2.circle(frame, (cx_f - rr//4, cy_f - rr//4), max(SUB//2, rr//3), (246, 249, 255), -1, AA, SHIFT)
+    aq, az = F.PJ(p["arm"])
+    if az.min() > 0.3:
+        bw = max(3, int(round(FOCAL*0.036/max(float(az.mean()), 0.5))))
+        cv2.polylines(frame, [fx(aq)], False, (76, 82, 94), bw + 2, AA, SHIFT)
+        cv2.polylines(frame, [fx(aq)], False, (176, 184, 196), bw, AA, SHIFT)
+        cv2.polylines(frame, [fx(aq - np.array([1.0, 1.0])*max(1.0, bw*0.24))], False, (242, 246, 252), max(1, bw//3), AA, SHIFT)
+    # 2) Layered cream-and-gold circular turntable shelf
+    _draw_cylinder_layer(frame, F, c, SHELF_R*0.95, -0.048, -0.018, f3(222, 214, 198), f3(168, 158, 142), f3(236, 230, 218), f3(204, 196, 182))
+    _draw_cylinder_layer(frame, F, c, SHELF_R*1.03, -0.018, 0.010, f3(224, 186, 102), f3(156, 120, 48), f3(232, 194, 110), f3(186, 148, 70))
+    _draw_cylinder_layer(frame, F, c, SHELF_R*0.98, 0.010, 0.030, f3(236, 228, 214), f3(182, 174, 158), f3(242, 236, 224), f3(212, 204, 190))
+    _draw_cylinder_layer(frame, F, c, SHELF_R*0.80, 0.030, 0.042, f3(214, 174, 90), f3(154, 118, 46), f3(236, 228, 212), f3(206, 194, 172))
+    # 3) Gently oscillating figurine on top (drop-in PNG or built-in multi-angle procedural sprite)
+    yaw_deg = 20.0*float(np.sin(2.0*np.pi*F.t/7.5 + p["phase"]))
+    base3 = np.array([c[0], c[1], c[2] + 0.040])
+    top3 = base3 + np.array([0.0, 0.0, _FIG_H[p["fig"]]])
+    pq, pz = F.PJ(np.stack([base3, top3]))
+    if pz.min() <= 0.3: return
+    fig_px_h = float(abs(pq[0, 1] - pq[1, 1]))
+    kind = p["fig"]
+    if kind in _CUSTOM_PNG:
+        spr = _CUSTOM_PNG[kind]
+        sx = max(0.75, float(np.cos(np.radians(yaw_deg)*0.9)))
+        sw = max(8, int(round(spr.shape[1]*sx)))
+        spr = cv2.resize(spr, (sw, spr.shape[0]), interpolation=cv2.INTER_AREA)
+    else:
+        idx = int(np.argmin(np.abs(_YAW_ANGLES - yaw_deg)))
+        spr = _SPRITE_CACHE[kind][idx]
+    _composite_rgba(frame, spr, float(pq[0, 0]), float(pq[0, 1]), fig_px_h)
 
 def draw_box(frame, F, c, hf, col):                     # axis-aligned box, faces shaded by the light
     q, _ = F.PJ(c + SIGNS*hf)
@@ -30,7 +304,9 @@ def draw_box(frame, F, c, hf, col):                     # axis-aligned box, face
 
 def layer_props(F, frame):
     for p in PROP_L:
-        if abs(p["c"][2] - F.B[2]) > 7: continue
+        if abs(p["c"][2] - F.B[2]) > 8: continue
+        if p.get("kind") == "turntable":
+            _draw_turntable_prop(frame, F, p); continue
         draw_box(frame, F, p["cs"], SHELF_H, f3(96, 98, 108))
         draw_box(frame, F, p["c"], SPK_H, p["col"])
         ctr = p["c"] + np.array([0.0, -SPK_H[1] - 0.002, -0.04])

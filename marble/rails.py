@@ -1,4 +1,4 @@
-"""Ladder rails the ball rolls along during pauses."""
+"""Ladder, neon, and minimalist twin-wire rails the ball rolls along during pauses."""
 from .common import *
 
 # ---------- static rail geometry ----------
@@ -30,11 +30,22 @@ def layer_rails_back(F, frame):
         if RAIL_STYLE == "neon":
             cv2.polylines(frame, list(fx(np.stack([ft2, a2], 1))), False, ROD_COL, max(2, th//2), AA, SHIFT)
             neon(frame, b2, th); F.rdraw.append((f2, th)); continue
-        if RAIL_STYLE == "wire":                        # two thin dark wires; a few thin stems hold them to the wall
-            cv2.polylines(frame, list(fx(np.stack([ft2, a2], 1))), False, ROD_COL, max(1, th//3), AA, SHIFT)
-            cv2.polylines(frame, list(fx(np.stack([a2, t2], 1))), False, rc(118, 124, 146), max(1, th//2), AA, SHIFT)
-            cv2.polylines(frame, [fx(b2)], False, rc(150, 155, 172), max(2, th - 1), AA, SHIFT)
-            F.rdraw.append((f2, max(2, th - 1))); continue
+        if RAIL_STYLE == "wire":                        # minimalist twin chrome wire guides on 2 standoff pins with round silver wall buttons
+            QFt = fx(ft2); rr_ = (FOCAL*(0.024 if HIT_FX == "caustic" else 0.014)/np.maximum(zft, 0.3)*SUB).astype(int)
+            for j in range(len(QFt)):
+                cx, cy, rr = int(QFt[j, 0]), int(QFt[j, 1]), max(SUB, int(rr_[j]))
+                if HIT_FX == "caustic":
+                    cv2.circle(frame, (cx, cy), int(rr*1.12), (72, 78, 88), -1, AA, SHIFT)
+                    cv2.circle(frame, (cx, cy), rr, (196, 202, 212), -1, AA, SHIFT)
+                    cv2.circle(frame, (cx - rr//4, cy - rr//4), max(SUB//2, rr//3), (246, 249, 255), -1, AA, SHIFT)
+            pin_th = max(1, int(round(th*0.36)))
+            cv2.polylines(frame, list(fx(np.stack([ft2, a2], 1))), False, rc(124, 130, 142) if HIT_FX == "caustic" else ROD_COL, pin_th, AA, SHIFT)
+            cv2.polylines(frame, list(fx(np.stack([a2, t2], 1))), False, rc(134, 140, 152), pin_th, AA, SHIFT)
+            w_th = max(2, int(round(th*0.44))) if HIT_FX == "caustic" else max(2, th - 1)
+            cv2.polylines(frame, [fx(b2)], False, rc(114, 120, 132) if HIT_FX == "caustic" else rc(150, 155, 172), w_th, AA, SHIFT)
+            if HIT_FX == "caustic":
+                cv2.polylines(frame, [fx(b2 - np.array([0.0, max(0.8, w_th*0.32)]))], False, rc(228, 234, 244), max(1, w_th//3), AA, SHIFT)
+            F.rdraw.append((f2, w_th)); continue
         QFt = fx(ft2); rr_ = (FOCAL*0.03/np.maximum(zft, 0.3)*SUB).astype(int)
         for j in range(len(QFt)):
             cv2.circle(frame, (int(QFt[j, 0]), int(QFt[j, 1])), int(rr_[j]), rc(150, 154, 168), -1, AA, SHIFT)
@@ -46,5 +57,9 @@ def layer_rails_back(F, frame):
 def layer_rails_front(F, frame):
     for f2, th in F.rdraw:
         if RAIL_STYLE == "neon": neon(frame, f2, th); continue
+        if RAIL_STYLE == "wire" and HIT_FX == "caustic":
+            cv2.polylines(frame, [fx(f2)], False, rc(156, 162, 176), th, AA, SHIFT)
+            cv2.polylines(frame, [fx(f2 - np.array([0.0, max(0.8, th*0.34)]))], False, rc(248, 250, 255), max(1, th//2), AA, SHIFT)
+            continue
         cv2.polylines(frame, [fx(f2)], False, rc(172, 177, 194), th, AA, SHIFT)
         cv2.polylines(frame, [fx(f2 - np.array([0.0, th*0.25]))], False, rc(236, 238, 246), max(1, th//3), AA, SHIFT)
