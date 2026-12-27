@@ -1,4 +1,5 @@
 """Shared drawing basics: projection, static block geometry, glow colours, gradient face fill, light direction."""
+from collections import OrderedDict
 from .planner import *
 
 # ===== CELL 5: Render (OpenCV, all CPU cores) + original audio -> final Instagram video =====
@@ -73,16 +74,28 @@ for _i, _p in enumerate(planks):                           # block families with
 def f3(*v): return np.array(v, np.float32)
 def tup(c): return tuple(float(v) for v in c)
 
-_GRAD = {}
+_GRAD = OrderedDict()
+_GRAD_BYTES = 0
+_GRAD_MAX_BYTES = 8 * 1024 * 1024   # hard 8 MB LRU cap per worker (keeps RAM flat across 1080p-4K)
 def grad_parts(rh, rw):
-    """Per box size: 1 - blend, blend and the gloss band shape (they depend only on the size, so they are cached)."""
-    g = _GRAD.get((rh, rw))
-    if g is None:
-        if len(_GRAD) > 50000: _GRAD.clear()
-        ty = np.linspace(0.0, 1.0, rh, dtype=np.float32)[:, None]
-        tx = np.linspace(0.0, 1.0, rw, dtype=np.float32)[None, :]
-        blend = np.clip(ty*0.60 + tx*0.40, 0.0, 1.0)[..., None]
-        g = _GRAD[(rh, rw)] = (1.0 - blend, blend, np.exp(-((ty - 0.18)**2)/(2.0*0.12**2))*(1.0 - 0.3*tx))
+    """Per box size: (1 - blend, blend, gloss band shape), cached in a small byte-bounded LRU cache."""
+    global _GRAD_BYTES
+    key = (rh, rw)
+    g = _GRAD.get(key)
+    if g is not None:
+        _GRAD.move_to_end(key)
+        return g
+    ty = np.linspace(0.0, 1.0, rh, dtype=np.float32)[:, None]
+    tx = np.linspace(0.0, 1.0, rw, dtype=np.float32)[None, :]
+    blend = np.clip(ty*0.60 + tx*0.40, 0.0, 1.0)[..., None]
+    g = (1.0 - blend, blend, np.exp(-((ty - 0.18)**2)/(2.0*0.12**2))*(1.0 - 0.3*tx))
+    nbytes = g[0].nbytes + g[1].nbytes + g[2].nbytes
+    if nbytes <= 1024 * 1024:       # skip caching oversized boxes (> 1 MB per entry)
+        while _GRAD and _GRAD_BYTES + nbytes > _GRAD_MAX_BYTES:
+            _, old = _GRAD.popitem(last=False)
+            _GRAD_BYTES -= old[0].nbytes + old[1].nbytes + old[2].nbytes
+        _GRAD[key] = g
+        _GRAD_BYTES += nbytes
     return g
 
 def grad_face(frame, pts, c1, c2, edge, gloss):

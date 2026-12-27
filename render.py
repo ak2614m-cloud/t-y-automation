@@ -3,7 +3,7 @@
 Usage: python render.py SOURCE out.mp4 [--detect-on auto|piano|guitar|other|bass|drums|vocals|mix] [--theme metal|...] [--width 1080] [--fps 60] [--watermark TEXT]
 SOURCE = local audio/video file, or a public video URL (Facebook etc., via yt-dlp)."""
 # Components live in marble/: settings (look tables), audio, planner, common, wall, blocks, ball, rails, props, fx.
-import os
+import ctypes, gc, os, sys
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")    # one BLAS thread per process: the worker pool is the parallelism (set before numpy loads)
 from marble.common import *
 from marble.wall import *
@@ -40,6 +40,15 @@ _sr, _a = wavfile.read(AUDIO_ST); _a = _a.astype(np.float32)
 _k = min(len(_a)//4, int(0.03*_sr)); _ramp = np.linspace(0.0, 1.0, _k)[:, None]
 _a[:_k] *= _ramp; _a[-_k:] *= _ramp[::-1]
 wavfile.write(AUDIO_ST, _sr, np.round(_a).astype(np.int16))
+
+# ---------- free audio-analysis globals and trim heap before fork() so workers inherit a lean address space ----------
+for _nm in ("_a", "_ramp", "_hit_audio", "_pitch_use", "PITCH_EVENTS", "SND", "SND_IX", "MAG", "freqs", "ftimes", "x", "lvl", "lvl_db", "music", "talk"):
+    globals().pop(_nm, None)
+    for _mod in ("marble.audio", "marble.planner", "marble.common"):
+        if _mod in sys.modules: sys.modules[_mod].__dict__.pop(_nm, None)
+gc.collect()
+try: ctypes.CDLL("libc.so.6").malloc_trim(0)
+except Exception: pass
 
 def pick_encoder():
     k = (W/1080)**2                                     # bitrate limits grow with the pixel count (4K = 4x of 1080)
@@ -136,10 +145,10 @@ if A.stills:                        # preview mode: a few PNG frames, no video
     sys.exit(0)
 
 N_WORKERS = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 2)   # cores this job may use
-BATCH = 8*N_WORKERS                 # frames in flight at once (keeps RAM use small and bounded)
+BATCH = 2*N_WORKERS                 # bounded in-flight frame queue (keeps RAM low at 1080p-4K)
 cv2.setNumThreads(0)
 if hasattr(os, "fork"):
-    pool = mp.get_context("fork").Pool(N_WORKERS, initializer=_worker_init)   # workers inherit all arrays above
+    pool = mp.get_context("fork").Pool(N_WORKERS, initializer=_worker_init, maxtasksperchild=200)   # recycle workers to prevent heap drift
 else:                               # Windows has no fork: threads share the arrays; numpy/OpenCV release the GIL, so cores still help
     from multiprocessing.pool import ThreadPool
     pool = ThreadPool(N_WORKERS)

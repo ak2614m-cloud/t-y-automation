@@ -1,4 +1,5 @@
 """Background: wall gradient + spotlight + light spill, plaster/panel textures, tile lines, embossed watermark."""
+from scipy.ndimage import gaussian_filter
 from .common import *
 
 # ---------- V5 studio background (wall + spotlight + optional light spill) ----------
@@ -97,7 +98,8 @@ TEX_ON = bool(WALL_GRAIN or WALL_PLASTER)
 if TEX_ON:                                              # world-locked tileable wall texture (panelled metal OR seamless fine-grain plaster)
     GTS = int(round(1024*S)); _g = np.random.default_rng(3)
     def _noise(sig):
-        n = cv2.GaussianBlur(np.tile(_g.standard_normal((GTS, GTS)).astype(np.float32), (3, 3)), (0, 0), sig)[GTS:2*GTS, GTS:2*GTS]
+        # wrap-mode Gaussian avoids allocating a 3x3 float32 tile while keeping exact periodic seams
+        n = gaussian_filter(_g.standard_normal((GTS, GTS)).astype(np.float32), sig, mode="wrap")
         return n/n.std()
     if WALL_GRAIN:
         _t = 128.0*(1.0 + WALL_GRAIN*(0.07*_noise(0.8*S) + 0.05*_noise(4.0*S) + 0.07*_noise(60.0*S)))
@@ -112,7 +114,8 @@ if TEX_ON:                                              # world-locked tileable 
     else:                                               # seamless fine-grain matte plaster (no grid seams, no rivets)
         _t = 128.0*(1.0 + WALL_PLASTER*(0.036*_noise(0.75*S) + 0.022*_noise(2.8*S) + 0.018*_noise(22.0*S)))
         VIG = (1.0 - 0.14*WALL_PLASTER*np.clip(((QX[None, :]/QW - 0.5)**2 + (QY[:, None]/QH - 0.5)**2)/0.55, 0, 1))[..., None].astype(np.float32)
-    GRAIN = np.tile(np.clip(_t, 0, 255).astype(np.uint8), (6, 4))   # enough repeats to cover the whole view
+    GRAIN = np.tile(np.clip(_t, 0, 255).astype(np.uint8), (6, 4))   # shared read-only across forked workers
+    del _t, _g
     G_PX = FOCAL/(CAM_D + WALL_Y); G_KZ, G_SH = 1.0, 0.0                # wall pixels per metre
     if LOOP_D is not None:                              # looped: a whole number of texture repeats per loop
         G_KZ = max(1, round(-G_PX*LOOP_D[2]/GTS))*GTS/(-G_PX*LOOP_D[2]); G_SH = LOOP_D[0]/LOOP_D[2]

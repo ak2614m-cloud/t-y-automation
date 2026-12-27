@@ -1,5 +1,5 @@
-"""Audio: fetch/extract the source, optional stem separation, note detection, instrument sections."""
-import os, sys, glob, subprocess, time
+"""Audio: fetch/extract the source, isolated stem separation & sound recognition, note detection, instrument sections."""
+import gc, json, os, sys, glob, subprocess, time
 import numpy as np
 from scipy.io import wavfile
 from scipy.signal import stft
@@ -44,36 +44,11 @@ subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{_t0:.4f}", "-t",
                 "-ac", "2", "-ar", "48000", "-acodec", "pcm_s16le", FINAL_AUDIO], check=True)
 print(f"Audio: {source_duration:.2f} s in the file; using {_t0:.2f}-{_t1:.2f} s ({dur_audio:.2f} s) - silence at the ends is cut")
 
-# ===== CELL 3: split the song into its instruments (Demucs, 6 stems); the pick happens below, once notes can be detected =====
+# ===== CELL 3 + 4b2: run Demucs & PANNs in a short-lived subprocess so PyTorch RAM is freed before fork() =====
 MIX_AUDIO = AUDIO                                    # full mix
-STEMS = {}
-if DETECT_ON != "mix":
-    try:
-        import torch
-        from demucs.pretrained import get_model
-        from demucs.apply import apply_model
-        _, w = wavfile.read(FINAL_AUDIO)
-        from scipy.signal import resample_poly
-        w = resample_poly(w.astype(np.float32)/32768.0, 147, 160, axis=0).astype(np.float32)   # 48 k -> 44.1 k, same timeline
-        wav = torch.from_numpy(np.ascontiguousarray(w.T))            # (2, samples)
-        ref = wav.mean(0); mu, sd = ref.mean(), ref.std() + 1e-8
-        dev = "cuda" if torch.cuda.is_available() else "cpu"
-        print(f"Separating instruments with htdemucs_6s on {dev} ...")
-        torch.manual_seed(0); import random as _random; _random.seed(0)   # same song -> same stems -> same video every run
-        model = get_model("htdemucs_6s"); model.eval()
-        with torch.no_grad():
-            out = apply_model(model, ((wav - mu)/sd)[None], device=dev, shifts=1,
-                              split=True, overlap=0.25, progress=True)[0]
-        out = (out*sd + mu).cpu().numpy()                             # (stems, 2, samples)
-        STEMS = {n: out[i].mean(axis=0) for i, n in enumerate(model.sources)}
-        del model, out, w, wav
-        if dev == "cuda": torch.cuda.empty_cache()
-    except Exception as e:
-        print("Warning: stem separation failed, so notes are detected on the full mix.\n ", repr(e)[:400])
-
-# ---------- 4a. note detection (adapts to quiet and loud passages) ----------
 NFFT, HOP, LAG = 1024, 256, 2
 sr = 44100
+
 def load_track(a):
     """Make this 44.1 kHz mono track the one detect_notes() listens to."""
     global x, freqs, MAG, ftimes, fr
@@ -99,51 +74,156 @@ def detect_notes(band=None, sens=1.0):
     keep = np.where(is_max & (env > avg + 0.10/sens))[0]   # every note; peaks closer than ~40 ms are one chord
     return ftimes[keep].astype(float), raw, env[keep]
 
-# ---------- 4a2. which instrument the ball follows ----------
-# The notes a listener hears are the clear hits of the full song. A stem is followed only if its notes ARE those hits
-# (most of its notes land on one, and it covers most of them); a stem full of notes nobody hears as hits is never picked.
-STEM_WEIGHT = dict(piano=1.0, guitar=1.0, other=1.0, bass=0.8, drums=0.8, vocals=0.6)   # auto leans towards the melodic stems when two fit equally
-_sr, _mix = wavfile.read(MIX_AUDIO); assert _sr == sr
-_mix = _mix.astype(np.float32); _mix_rms = float(np.sqrt(np.mean(_mix*_mix))) + 1e-9
-load_track(_mix); _M = detect_notes()[0]
-FOLLOW = "mix"
-if STEMS:
-    _near = lambda a, b: float(np.mean(np.abs(a[:, None] - b[None, :]).min(axis=1) < 0.05)) if len(a) and len(b) else 0.0
-    _lvl, _fit, _txt = {}, {}, []
-    for _n, _a in STEMS.items():
-        _lvl[_n] = float(np.sqrt(np.mean(_a*_a)))/(_mix_rms/32768.0)
-        _S = np.zeros(0)
-        if _lvl[_n] >= 0.05: load_track(_a); _S = detect_notes()[0]
-        _p, _r = _near(_S, _M), _near(_M, _S)              # its notes that are hits of the song / hits of the song it plays
-        _fit[_n] = 2*_p*_r/(_p + _r + 1e-9)*STEM_WEIGHT.get(_n, 1.0)
-        _txt.append(f"{_n} {_lvl[_n]*100:.0f}% {len(_S)} notes, fit {_fit[_n]*100:.0f}")
-    print(f"Full song: {len(_M)} clear hits. Stems (level, notes, how well they match those hits): " + "  ".join(_txt))
-    _best = max(_fit, key=_fit.get)
-    FOLLOW = _best if _fit[_best] >= 0.5 else "mix"         # no stem carries the hits -> follow the song itself
-    if DETECT_ON != "auto":
-        if _lvl[DETECT_ON] >= 0.05: FOLLOW = DETECT_ON
-        else: print(f"Warning: the '{DETECT_ON}' stem is almost silent; using the automatic choice instead.")
-load_track(STEMS[FOLLOW] if FOLLOW != "mix" else _mix)
-print(f"The ball follows: {'the full song' if FOLLOW == 'mix' else FOLLOW}")
-STEMS = {}                                               # free the memory
+_AUDIO_WORKER = r'''
+import gc, json, os, random, sys
+import numpy as np
+from scipy.io import wavfile
+from scipy.ndimage import maximum_filter1d, uniform_filter1d
+from scipy.signal import resample_poly, stft
 
-# ---------- 4b2. what is sounding: PANNs (AudioSet, 527 sounds) over the full mix, 100 frames per second ----------
-def sound_frames(path):
-    """(frames x 527 scores, sound name -> column), or (None, {}) if the recogniser cannot run."""
+mix_audio, final_audio, detect_on, work_dir = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+NFFT, HOP, LAG, sr = 1024, 256, 2, 44100
+STEM_WEIGHT = dict(piano=1.0, guitar=1.0, other=1.0, bass=0.8, drums=0.8, vocals=0.6)
+
+def detect_notes_arr(a, sens=1.0):
+    xa = a.astype(np.float32); xa = xa/(np.abs(xa).max() + 1e-9)
+    freqs, st, Z = stft(xa, fs=sr, nperseg=NFFT, noverlap=NFFT - HOP)
+    MAG = np.log1p(200.0*np.abs(Z)).astype(np.float32); del Z
+    ftimes = st[LAG:] - HOP/sr; fr = sr/HOP
+    wgt = np.where(freqs > 800, 1.5, 1.0).astype(np.float32); wgt[freqs < 150] = 0.25
+    ref = maximum_filter1d(MAG, 3, axis=0)
+    flux = (np.maximum(0.0, MAG[:, LAG:] - ref[:, :-LAG])*wgt[:, None]).sum(axis=0).astype(np.float64)
+    del MAG, ref
+    flux /= (float(np.percentile(flux, 99)) + 1e-9)
+    loc = uniform_filter1d(maximum_filter1d(flux, int(2.5*fr) | 1), max(3, int(1.0*fr)), mode="nearest")
+    env = flux/np.maximum(loc, 0.08)
+    avg = uniform_filter1d(env, 2*int(0.12*fr) + 1, mode="nearest")
+    is_max = env == maximum_filter1d(env, 2*int(0.04*fr) + 1)
+    keep = np.where(is_max & (env > avg + 0.10/sens))[0]
+    return ftimes[keep].astype(float)
+
+meta = dict(follow="mix", has_follow=False, has_panns=False)
+
+if detect_on != "mix":
     try:
-        from scipy.signal import resample_poly
-        from panns_inference import SoundEventDetection, labels   # downloads its 330 MB weights to ~/panns_data once
-        sr_, y = wavfile.read(path); y = y.astype(np.float32)/32768.0
-        if y.ndim > 1: y = y.mean(axis=1)
-        y = resample_poly(y, 32000, sr_).astype(np.float32)
-        sed = SoundEventDetection(device="cpu")
-        parts = np.array_split(y, max(1, round(len(y)/(32000*60))))    # ~60 s pieces keep memory low, none too short
-        fw = np.concatenate([sed.inference(np.ascontiguousarray(c)[None])[0][:len(c)//320] for c in parts])
-        return fw, {lb: i for i, lb in enumerate(labels)}
+        import torch
+        from demucs.apply import apply_model
+        from demucs.pretrained import get_model
+
+        _, w = wavfile.read(final_audio)
+        w = resample_poly(w.astype(np.float32)/32768.0, 147, 160, axis=0).astype(np.float32)   # 48 k -> 44.1 k, same timeline
+        if w.ndim == 1: w = np.stack([w, w], axis=1)
+        wav = torch.from_numpy(np.ascontiguousarray(w.T))
+        ref = wav.mean(0); mu, sd = ref.mean(), ref.std() + 1e-8
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        print(f"Separating instruments with htdemucs_6s on {dev} ...", flush=True)
+        torch.manual_seed(0); random.seed(0)   # same song -> same stems -> same video every run
+        model = get_model("htdemucs_6s"); model.eval()
+        with torch.no_grad():
+            out = apply_model(model, ((wav - mu)/sd)[None], device=dev, shifts=1,
+                              split=True, overlap=0.25, progress=True)[0]
+        out = (out*sd + mu).cpu().numpy()
+        stems = {n: out[i].mean(axis=0) for i, n in enumerate(model.sources)}
+        del model, out, w, wav, ref
+        if dev == "cuda": torch.cuda.empty_cache()
+
+        _sr, _mix = wavfile.read(mix_audio)
+        _mix = _mix.astype(np.float32)
+        if _mix.ndim > 1: _mix = _mix.mean(axis=1)
+        _mix_rms = float(np.sqrt(np.mean(_mix*_mix))) + 1e-9
+        _M = detect_notes_arr(_mix)
+        _near = lambda a, b: float(np.mean(np.abs(a[:, None] - b[None, :]).min(axis=1) < 0.05)) if len(a) and len(b) else 0.0
+        _lvl, _fit, _txt = {}, {}, []
+        for _n, _a in stems.items():
+            _lvl[_n] = float(np.sqrt(np.mean(_a*_a)))/(_mix_rms/32768.0)
+            _S = detect_notes_arr(_a) if _lvl[_n] >= 0.05 else np.zeros(0)
+            _p, _r = _near(_S, _M), _near(_M, _S)
+            _fit[_n] = 2*_p*_r/(_p + _r + 1e-9)*STEM_WEIGHT.get(_n, 1.0)
+            _txt.append(f"{_n} {_lvl[_n]*100:.0f}% {len(_S)} notes, fit {_fit[_n]*100:.0f}")
+        print(f"Full song: {len(_M)} clear hits. Stems (level, notes, how well they match those hits): " + "  ".join(_txt), flush=True)
+        _best = max(_fit, key=_fit.get)
+        follow = _best if _fit[_best] >= 0.5 else "mix"
+        if detect_on != "auto":
+            if _lvl.get(detect_on, 0.0) >= 0.05: follow = detect_on
+            else: print(f"Warning: the '{detect_on}' stem is almost silent; using the automatic choice instead.", flush=True)
+        meta["follow"] = follow
+        if follow != "mix":
+            np.save(os.path.join(work_dir, "_follow_track.npy"), np.asarray(stems[follow], dtype=np.float32))
+            meta["has_follow"] = True
+        del stems, _mix, _M
+        gc.collect()
     except Exception as e:
-        print("Warning: sound recognition failed, so every note gets a block and blocks follow the theme only.\n ", repr(e)[:400])
-        return None, {}
-SND, SND_IX = sound_frames(MIX_AUDIO)
+        print("Warning: stem separation failed, so notes are detected on the full mix.\n ", repr(e)[:400], flush=True)
+
+try:
+    from panns_inference import SoundEventDetection, labels
+
+    sr_, y = wavfile.read(mix_audio)
+    y = y.astype(np.float32)/32768.0
+    if y.ndim > 1: y = y.mean(axis=1)
+    y = resample_poly(y, 32000, sr_).astype(np.float32)
+    sed = SoundEventDetection(device="cpu")
+    parts = np.array_split(y, max(1, round(len(y)/(32000*60))))    # ~60 s pieces keep memory low, none too short
+    fw = np.concatenate([sed.inference(np.ascontiguousarray(c)[None])[0][:len(c)//320] for c in parts])
+    np.save(os.path.join(work_dir, "_panns_fw.npy"), np.asarray(fw, dtype=np.float32))
+    with open(os.path.join(work_dir, "_panns_labels.json"), "w", encoding="utf-8") as f:
+        json.dump(list(labels), f)
+    meta["has_panns"] = True
+    del sed, parts, fw, y
+    gc.collect()
+except Exception as e:
+    print("Warning: sound recognition failed, so every note gets a block and blocks follow the theme only.\n ", repr(e)[:400], flush=True)
+
+with open(os.path.join(work_dir, "_analysis_meta.json"), "w", encoding="utf-8") as f:
+    json.dump(meta, f)
+'''
+
+_meta = dict(follow="mix", has_follow=False, has_panns=False)
+_worker_py = os.path.join(WORK, "_audio_worker.py")
+_meta_json = os.path.join(WORK, "_analysis_meta.json")
+_follow_npy = os.path.join(WORK, "_follow_track.npy")
+_panns_npy = os.path.join(WORK, "_panns_fw.npy")
+_panns_json = os.path.join(WORK, "_panns_labels.json")
+try:
+    for _p in (_meta_json, _follow_npy, _panns_npy, _panns_json):
+        if os.path.exists(_p): os.remove(_p)
+    with open(_worker_py, "w", encoding="utf-8") as _f:
+        _f.write(_AUDIO_WORKER)
+    _res = subprocess.run([sys.executable, _worker_py, MIX_AUDIO, FINAL_AUDIO, DETECT_ON, WORK])
+    if _res.returncode == 0 and os.path.isfile(_meta_json):
+        with open(_meta_json, encoding="utf-8") as _f:
+            _meta = json.load(_f)
+    else:
+        print(f"Warning: audio analysis subprocess exited with code {_res.returncode}; falling back to full mix.")
+except Exception as _e:
+    print("Warning: audio analysis subprocess failed; falling back to full mix.\n ", repr(_e)[:400])
+
+FOLLOW = _meta.get("follow", "mix")
+_sr, _mix = wavfile.read(MIX_AUDIO); assert _sr == sr
+_mix = _mix.astype(np.float32)
+if _mix.ndim > 1: _mix = _mix.mean(axis=1)
+if _meta.get("has_follow") and os.path.isfile(_follow_npy):
+    load_track(np.load(_follow_npy))
+else:
+    FOLLOW = "mix"
+    load_track(_mix)
+print(f"The ball follows: {'the full song' if FOLLOW == 'mix' else FOLLOW}")
+del _mix
+
+if _meta.get("has_panns") and os.path.isfile(_panns_npy) and os.path.isfile(_panns_json):
+    SND = np.load(_panns_npy)
+    with open(_panns_json, encoding="utf-8") as _f:
+        SND_IX = {lb: i for i, lb in enumerate(json.load(_f))}
+else:
+    SND, SND_IX = None, {}
+
+for _p in (_worker_py, _meta_json, _follow_npy, _panns_npy, _panns_json):
+    try:
+        if os.path.exists(_p): os.remove(_p)
+    except OSError:
+        pass
+gc.collect()
+
 def snd_score(names, win=1.0):                          # strongest of these sounds per frame, averaged over win seconds
     cols = [SND_IX[n] for n in names if n in SND_IX]
     return uniform_filter1d(SND[:, cols].max(1), max(1, int(win*100)), mode="nearest")

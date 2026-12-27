@@ -27,7 +27,7 @@ def _find_custom_png(kind):
     return None
 
 def _make_robot_sprite(yaw_deg):
-    """Stylized matte-white & pastel-teal mini musical robot mascot with coral-orange headphones (RGB RGBA)."""
+    """Stylized matte-white & pastel-teal mini musical robot mascot with coral-orange headphones (uint8 RGBA)."""
     W0, H0 = 320, 380
     im = Image.new("RGBA", (W0, H0), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
@@ -93,10 +93,10 @@ def _make_robot_sprite(yaw_deg):
     d.polygon([(vx - 36, 102), (vx - 16, 102), (vx - 40, 148), (vx - 48, 140)], fill=(255, 255, 255, 62))
     # Near headphone earcup on top
     _earcup(-far_side, False)
-    return np.asarray(im, dtype=np.float32)
+    return np.asarray(im, dtype=np.uint8)
 
 def _make_gramophone_sprite(yaw_deg):
-    """Stylized miniature brass gramophone with cream-gold plinth, dark vinyl record, and coral-cream flared horn (RGB RGBA)."""
+    """Stylized miniature brass gramophone with cream-gold plinth, dark vinyl record, and coral-cream flared horn (uint8 RGBA)."""
     W0, H0 = 320, 380
     im = Image.new("RGBA", (W0, H0), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
@@ -144,7 +144,7 @@ def _make_gramophone_sprite(yaw_deg):
     d.ellipse((mx - rx + 26, my - ry + 32, mx + rx - 22, my + ry - 26), fill=(86, 42, 36, 255))
     d.ellipse((mx - rx, my - ry, mx + rx, my + ry), outline=(218, 178, 96, 255), width=5)
     d.arc((mx - rx + 6, my - ry + 6, mx + rx - 6, my + ry - 6), 190, 295, fill=(255, 246, 228, 180), width=6)
-    return np.asarray(im, dtype=np.float32)
+    return np.asarray(im, dtype=np.uint8)
 
 def _init_turntable_sprites():
     for kind in ("robot", "gramophone"):
@@ -152,9 +152,10 @@ def _init_turntable_sprites():
         if p is not None:
             raw = cv2.imread(p, cv2.IMREAD_UNCHANGED)
             if raw is not None:
+                if raw.dtype == np.uint16: raw = (raw >> 8).astype(np.uint8)
                 if raw.ndim == 2: raw = cv2.cvtColor(raw, cv2.COLOR_GRAY2BGRA)
                 elif raw.shape[2] == 3: raw = cv2.cvtColor(raw, cv2.COLOR_BGR2BGRA)
-                _CUSTOM_PNG[kind] = raw[..., [2, 1, 0, 3]].astype(np.float32)
+                _CUSTOM_PNG[kind] = raw[..., [2, 1, 0, 3]].copy()
                 continue
         fn = _make_robot_sprite if kind == "robot" else _make_gramophone_sprite
         _SPRITE_CACHE[kind] = [fn(float(a)) for a in _YAW_ANGLES]
@@ -251,7 +252,7 @@ def _composite_rgba(frame, rgba, cx, by, target_h):
     x1 = x0 + tw; y1 = y0 + th
     dx0 = max(0, x0); dy0 = max(0, y0); dx1 = min(W, x1); dy1 = min(H, y1)
     if dx1 <= dx0 or dy1 <= dy0: return
-    sub = spr[dy0 - y0:dy1 - y0, dx0 - x0:dx1 - x0]
+    sub = spr[dy0 - y0:dy1 - y0, dx0 - x0:dx1 - x0].astype(np.float32)   # cast only the visible ROI
     a = sub[..., 3:4]/255.0
     roi = frame[dy0:dy1, dx0:dx1].astype(np.float32)
     frame[dy0:dy1, dx0:dx1] = np.clip(roi*(1.0 - a) + sub[..., :3]*a, 0, 255).astype(np.uint8)
