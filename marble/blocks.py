@@ -85,10 +85,11 @@ def det_panel(frame, F, gi, lit, hot, glow):            # inset light panel + sp
 
 def det_dots(frame, F, gi, lit, hot, glow):             # the two recessed peg holes of a xylophone bar
     if not top_visible(F, gi): return
-    R = (0.20 if MESH[gi]["st"]["lit"] == "pastel" else 0.28)*half[gi, 1]
-    for u in (-0.70 if MESH[gi]["st"]["lit"] == "pastel" else -0.72, 0.70 if MESH[gi]["st"]["lit"] == "pastel" else 0.72):
+    is_p = MESH[gi]["st"]["lit"] == "pastel"
+    R = (0.20 if is_p else 0.28)*half[gi, 1]
+    for u in (-0.70 if is_p else -0.72, 0.70 if is_p else 0.72):
         ring = top_pts(gi, [(u, 0.0)])[0] + R*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi])
-        if MESH[gi]["st"]["lit"] == "pastel":
+        if is_p:
             rim = top_pts(gi, [(u, 0.0)])[0] + (R*1.28)*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi])
             cv2.fillConvexPoly(frame, fx(F.PJ(rim)[0]), (58, 56, 62), AA, SHIFT)
         cv2.fillConvexPoly(frame, fx(F.PJ(ring)[0]), (24, 24, 28), AA, SHIFT)
@@ -105,7 +106,8 @@ def det_rivets(frame, F, gi, lit, hot, glow):           # two tiny glossy silver
         q_hi, z_hi = F.PJ((ctr - pa[gi]*R*0.28 - pb[gi]*R*0.22)[None])
         if z_hi[0] > 0.3:
             rr = max(SUB//2, int(FOCAL*R*0.38/z_hi[0]*SUB))
-            cv2.circle(frame, (int(fx(q_hi[0])[0]), int(fx(q_hi[0])[1])), rr, (250, 252, 255), -1, AA, SHIFT)
+            p_hi = fx(q_hi[0])
+            cv2.circle(frame, (int(p_hi[0]), int(p_hi[1])), rr, (250, 252, 255), -1, AA, SHIFT)
 
 def disc(frame, F, ctr, e1, e2, R, col):                # filled circle lying in the plane of e1, e2
     ring = ctr + R*(np.cos(ang)[:, None]*e1 + np.sin(ang)[:, None]*e2)
@@ -172,18 +174,18 @@ def draw_caustic_on_block(frame, F, gi, lit, fl, qt, gain=0.45):
         sh_ctr = cp + s_dir*min(0.075, max(0.0, h)*0.22)
         r_sh = BALL_R*(0.62 + 0.55*max(0.0, h))
         sh_ring = F.PJ(sh_ctr + r_sh*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi]))[0]
-        sh_m = np.zeros((rh, rw), np.float32)
-        cv2.fillConvexPoly(sh_m, fx(sh_ring - (x0, y0)), 1.0, AA, SHIFT)
-        sh_m = cv2.GaussianBlur(sh_m, (0, 0), max(1.2, (3.2 + 8.0*max(0.0, h))*S))
+        sh_u8 = np.zeros((rh, rw), np.uint8)
+        cv2.fillConvexPoly(sh_u8, fx(sh_ring - (x0, y0)), 255, AA, SHIFT)
+        sh_m = cv2.GaussianBlur(sh_u8, (0, 0), max(1.2, (3.2 + 8.0*max(0.0, h))*S)).astype(np.float32)/255.0
         # 2) Refracted coloured caustic pool shifted slightly along the key-light ray
         c_ctr = cp + s_dir*0.055
         r_ca = BALL_R*(0.78 + 0.25*max(0.0, h))
         ca_ring = F.PJ(c_ctr + r_ca*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi]))[0]
-        ca_m = np.zeros((rh, rw), np.float32)
-        cv2.fillConvexPoly(ca_m, fx(ca_ring - (x0, y0)), 1.0, AA, SHIFT)
-        ca_m = cv2.GaussianBlur(ca_m, (0, 0), max(1.8, 7.5*S))
+        ca_u8 = np.zeros((rh, rw), np.uint8)
+        cv2.fillConvexPoly(ca_u8, fx(ca_ring - (x0, y0)), 255, AA, SHIFT)
+        ca_m = cv2.GaussianBlur(ca_u8, (0, 0), max(1.8, 7.5*S)).astype(np.float32)/255.0
         ca_col = (f3(84, 182, 255) if j == 0 else f3(255, 148, 36)) if (BALL_STYLE == "glass_swirl" and len(F.BS) == 2) else GGL[gi]
-        m_a = (mask.astype(np.float32)/255.0)
+        m_a = mask.astype(np.float32)/255.0
         roi = frame[y0:y1, x0:x1].astype(np.float32)
         roi *= (1.0 - (0.52*cl*sh_m*m_a)[..., None])
         roi += (ca_m*m_a*cl*gain)[..., None]*ca_col
@@ -199,10 +201,10 @@ def draw_caustic_on_block(frame, F, gi, lit, fl, qt, gain=0.45):
             cp = pc[gi] + pn[gi]*(half[gi, 2] + 0.002)
             r_ca = BALL_R*(0.92 + 0.65*since)
             ca_ring = F.PJ(cp + r_ca*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi]))[0]
-            ca_m = np.zeros((rh, rw), np.float32)
-            cv2.fillConvexPoly(ca_m, fx(ca_ring - (x0, y0)), 1.0, AA, SHIFT)
-            ca_m = cv2.GaussianBlur(ca_m, (0, 0), max(2.0, 9.0*S))
-            m_a = (mask.astype(np.float32)/255.0)
+            ca_u8 = np.zeros((rh, rw), np.uint8)
+            cv2.fillConvexPoly(ca_u8, fx(ca_ring - (x0, y0)), 255, AA, SHIFT)
+            ca_m = cv2.GaussianBlur(ca_u8, (0, 0), max(2.0, 9.0*S)).astype(np.float32)/255.0
+            m_a = mask.astype(np.float32)/255.0
             roi = frame[y0:y1, x0:x1].astype(np.float32)
             roi += (ca_m*m_a*fade*gain*0.58)[..., None]*GGL[gi]
             frame[y0:y1, x0:x1] = np.clip(roi, 0, 255).astype(np.uint8)
@@ -260,12 +262,12 @@ def draw_metal_plate(frame, F, gi, lit, fl):
     if x1 - x0 > 4 and y1 - y0 > 4:
         bm = np.zeros((y1 - y0, x1 - x0), np.uint8)
         cv2.fillConvexPoly(bm, fx(inner - (x0, y0)), 255, AA, SHIFT)
-        streak = np.zeros((y1 - y0, x1 - x0), np.float32)
+        streak = np.zeros((y1 - y0, x1 - x0), np.uint8)
         for u in np.linspace(-0.88, 0.88, 11):
             p_a = F.PJ(top_pts(gi, [(u, -0.88)]))[0][0] - (x0, y0)
             p_b = F.PJ(top_pts(gi, [(u, 0.88)]))[0][0] - (x0, y0)
-            cv2.line(streak, (int(round(p_a[0])), int(round(p_a[1]))), (int(round(p_b[0])), int(round(p_b[1]))), 1.0, 1, AA)
-        al = (bm > 0).astype(np.float32)*streak*0.09
+            cv2.line(streak, (int(round(p_a[0])), int(round(p_a[1]))), (int(round(p_b[0])), int(round(p_b[1]))), 255, 1, AA)
+        al = (bm > 0).astype(np.float32)*(streak.astype(np.float32)/255.0)*0.09
         roi = frame[y0:y1, x0:x1].astype(np.float32)
         frame[y0:y1, x0:x1] = np.clip(roi + al[..., None]*f3(210, 218, 232), 0, 255).astype(np.uint8)
     for d in st.get("detail", ()): DETAILS[d](frame, F, gi, lit, hot, glow)
@@ -389,8 +391,8 @@ def layer_rods(F, frame):
                     cv2.circle(frame, (cx - rr//4, cy - rr//4), max(SUB//2, rr//3), (245, 248, 255), -1, AA, SHIFT)
                 else:
                     cv2.circle(frame, (cx, cy), rr, (150, 154, 168), -1, AA, SHIFT)
-        seg = list(fx(np.stack([F2[kr], A2[kr]], axis=2).reshape(-1, 2, 2)))
+        raw_seg = np.stack([F2[kr], A2[kr]], axis=2).reshape(-1, 2, 2)
         pw = max(1, int(round(FOCAL*PIN_W/F.zB)))
-        cv2.polylines(frame, seg, False, ROD_COL, pw, AA, SHIFT)
+        cv2.polylines(frame, list(fx(raw_seg)), False, ROD_COL, pw, AA, SHIFT)
         if HIT_FX == "caustic":
-            cv2.polylines(frame, [s - [0, SUB] for s in seg], False, (226, 232, 240), max(1, pw//2), AA, SHIFT)
+            cv2.polylines(frame, list(fx(raw_seg - np.array([0.0, 1.0]))), False, (226, 232, 240), max(1, pw//2), AA, SHIFT)
