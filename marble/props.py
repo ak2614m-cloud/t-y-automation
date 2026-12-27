@@ -125,14 +125,16 @@ def _make_gramophone_sprite(yaw_deg):
     d.ellipse((bx - 3, 252, bx + 3, 258), fill=(224, 194, 118, 255))
     # Tonearm
     d.line([(bx - 42 + px*5, 252), (bx - 22, 258), (bx - 8, 253)], fill=(214, 178, 96, 255), width=4)
-    # Curved brass gooseneck tube rising behind the record
-    tx = cx - 34 + px*14
-    neck = [(tx, 250), (tx - 16, 224), (tx - 24, 188), (tx - 12, 154), (tx + 12, 136)]
-    d.line(neck, fill=(176, 136, 58, 255), width=18, joint="curve")
-    d.line(neck, fill=(232, 196, 108, 255), width=8, joint="curve")
+    # Thick dark-outlined curved brass gooseneck anchored from plinth into horn bell
+    tx = cx - 32 + px*12
+    hx = cx + 28 + px*20; hy = 114
+    neck = [(tx, 266), (tx - 14, 232), (tx - 22, 192), (tx - 10, 154), (tx + 18, 134), (hx - 6, hy + 8)]
+    d.line(neck, fill=(92, 66, 28, 255), width=30, joint="curve")
+    d.line(neck, fill=(168, 128, 52, 255), width=22, joint="curve")
+    d.line(neck, fill=(224, 188, 98, 255), width=9, joint="curve")
+    d.rounded_rectangle((tx - 16, 252, tx + 16, 270), 6, fill=(148, 110, 42, 255))
     # Flared coral-and-cream bell horn sweeping right-upward
-    hx = cx + 28 + px*22; hy = 114
-    outer = [(tx + 6, 138), (hx - 54, hy - 44), (hx + 22, hy - 68), (hx + 66, hy - 14),
+    outer = [(tx + 2, 138), (hx - 54, hy - 44), (hx + 22, hy - 68), (hx + 66, hy - 14),
              (hx + 46, hy + 48), (hx - 14, hy + 62), (tx + 14, 142)]
     d.polygon(outer, fill=(232, 138, 118, 255))
     # Horn mouth ellipse (alternating coral & cream petals)
@@ -168,19 +170,20 @@ if TURNTABLE_PROPS:
     _z_step = max(4.2, (_z_top - _z_bot)/max(2.0, min(6.0, round((_z_top - _z_bot)/4.8))))
     _zs = list(np.arange(_z_top, _z_bot - 0.1, -_z_step))
     if not _zs: _zs = [float(CTR[len(CTR)//2, 2])]
+    _dx_cands = (1.28, 1.48, 1.70) if TWO else (0.84, 0.96, 1.08, 1.20)
+    _clr_cands = (0.85, 0.62) if TWO else (0.74, 0.56)
     _placed = []
     for _j, _zt in enumerate(_zs):
         _kind = "robot" if _j % 2 == 0 else "gramophone"
         _side = 1.0 if _kind == "robot" else -1.0
         _k = int(np.argmin(np.abs(CTR[:, 2] - _zt)))
-        _p0 = CTR[_k]
+        _cx0, _cz0 = float(fx_[_k]), float(CTR[_k, 2])   # anchor relative to camera X so shelves stay inside the frame
         _dz_cands = (0.65, 0.95, 0.35, -0.25) if _side > 0 else (-0.65, -0.95, -0.35, 0.25)
-        _dx_cands = (1.18, 1.38, 1.62, 1.88, 2.15)
         _found = None
-        for _min_clr in (0.85, 0.62):
+        for _min_clr in _clr_cands:
             for _dz in _dz_cands:
                 for _dx in _dx_cands:
-                    _px = float(_p0[0] + _side*_dx); _pz = float(_p0[2] + _dz)
+                    _px = _cx0 + _side*_dx; _pz = _cz0 + _dz
                     if np.hypot(_ob[:, 0] - _px, _ob[:, 1] - _pz).min() < _min_clr: continue
                     if any(np.hypot(_px - qx, _pz - qz) < 1.6 for qx, qz in _placed): continue
                     _found = (_px, _pz); break

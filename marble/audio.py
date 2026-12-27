@@ -295,6 +295,7 @@ def spec_at(t):
 def note_pitches(t):
     """MIDI numbers of the notes that start at t, strongest first (harmonic matching, each found note removed)."""
     new = np.maximum(0, spec_at(t + 0.06) - spec_at(t - 0.05)); out = []
+    sal_thr = 0.42 if A.two_balls else 0.6             # catch softer left-hand accompaniment when --two-balls is requested
     for _ in range(4):
         sal = np.zeros(len(P_F0))
         for h in range(1, 7):
@@ -302,7 +303,7 @@ def note_pitches(t):
             v = np.zeros(len(P_F0)); v[okb] = np.maximum.reduce([new[bi[okb] + d] for d in (-1, 0, 1)])
             sal += v*0.8**(h - 1)
         j = int(np.argmax(sal))
-        if out and sal[j] < 0.6*out[0][1]: break
+        if out and (sal[j] <= 0 or sal[j] < sal_thr*out[0][1]): break
         out.append((int(P_MIDI[j]), float(sal[j])))
         for h in range(1, 12):
             b = int(round(h*P_F0[j]/P_FB))
@@ -359,15 +360,21 @@ def write_hit_mix(source_path, output_path, events, duration, sample_rate=48000)
 
 VOICES = None
 PITCH_EVENTS = [(float(t), note_pitches(float(t - SYNC_OFFSET))) for t in onsets]
-if len(onsets) >= 20:
+if len(onsets) >= 20 or (A.two_balls and len(onsets) >= 6):
     _P = [p for _, p in PITCH_EVENTS]
     _main = np.array([p[0] for p in _P]); SPLIT_MIDI = float(np.median(_main)); _low = _main < SPLIT_MIDI
     _two = np.array([any(abs(m - p[0]) >= 12 and ((m < SPLIT_MIDI) != (p[0] < SPLIT_MIDI)) for m in p[1:]) for p in _P])
     _on = np.array(onsets)
-    if _two.mean() >= TWO_BALL_MIN and A.two_balls:
-        VOICES = (list(_on[_low | _two]), list(_on[~_low | _two]))
+    if A.two_balls:                                     # always split into two balls when --two-balls is explicitly selected
+        _left = _on[_low | _two]
+        _right = _on[~_low | _two]
+        if len(_left) < 2 or len(_right) < 2:           # fallback if most main pitches tie at the median
+            _left, _right = _on[::2], _on[1::2]
+        VOICES = (list(_left), list(_right))
     print(f"Two-hand notes: {_two.mean():.0%} (split at MIDI {SPLIT_MIDI:.0f}) -> "
-          + (f"two balls: {len(VOICES[0])} low notes left, {len(VOICES[1])} high notes right" if VOICES else "one ball"))
+          + (f"two balls: {len(VOICES[0])} low notes left, {len(VOICES[1])} high notes right"
+             + ("" if _two.mean() >= TWO_BALL_MIN else f" (forced by --two-balls; below auto threshold {TWO_BALL_MIN:.0%})")
+             if VOICES else "one ball"))
 
 # ---------- 4c2. instrument sections: the block family changes where the sound of the full mix changes ----------
 def find_sections(path):

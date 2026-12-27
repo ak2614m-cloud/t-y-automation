@@ -70,9 +70,11 @@ assert len(sec_lab) == len(sec_t) + 1 and min(sec_lab) >= 0
 print("Sections:", "  ".join(f"{a:.1f}s {BLOCK_ORDER[l % len(BLOCK_ORDER)]}" for a, l in zip(np.r_[0.0, sec_t], sec_lab)))
 
 def block_styles(T, who="", shift=0):
-    """Block family per hit: lane-locked in pastel_glass dual-ball mode, else section family or recognised instrument."""
-    if TWO and BLOCK_ORDER == ("xylo", "metalplate"):
-        return [BLOCK_ORDER[shift % 2]]*len(T)
+    """Block family per hit: lane-locked in dual-ball pastel_glass, alternating phrases in single-ball pastel_glass, else section/instrument."""
+    if BLOCK_ORDER == ("xylo", "metalplate"):
+        if TWO:
+            return [BLOCK_ORDER[shift % 2]]*len(T)
+        return ["metalplate" if (i // 4) % 3 == 2 else "xylo" for i in range(len(T))]
     if len(BLOCK_ORDER) > 1:
         st = [BLOCK_ORDER[(sec_lab[int(np.searchsorted(sec_t, t, side='right'))] + shift) % len(BLOCK_ORDER)] for t in T]
     else:
@@ -136,7 +138,8 @@ def make_plank(Pc, vin, vout, audible, t, k, style, small=False, sc=1.0):
     tube = st["shape"] == "tube"                        # L = its diameter, D = its length; the ball lands exactly on the crest
     if tube: Tk = L
     c = Pc - n*(BALL_R + CONTACT_MARGIN + Tk/2) + a*float(rng.uniform(-0.2, 0.2))*L*(not tube)
-    base = c - n*(Tk/2) + b*(Dp/2 - 0.03)
+    tuck = 0.015 if style in ("xylo", "metalplate") else 0.0
+    base = c - n*(Tk/2 + tuck) + b*(Dp/2 - 0.03)
     return dict(c=c, a=a, b=b, n=n, L=L, D=Dp, rgb=rgb, t=t, audible=audible, vn=0.0, style=style, bp=Pc.copy(),
                 Rm=np.stack([a, b, n], axis=1), half=np.array([L, Dp, Tk])/2,
                 anchors=[base + a*0.3*L, base - a*0.3*L])
@@ -254,7 +257,7 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
             vout = (Ps - P - 0.5*G*tf1*tf1)/tf1
             if zline is not None:                       # move the rail up or down so the ball lands back on the shared line
                 rl = make_rail(Ps, vout + G*tf1, sd, gap - tf1 - tf2)
-                drop = Ps[2] - fl_pts(rl['pts'][-1], rl['ve'], tb - (ta + tf1 + rl['tc'][-1]))[-1, 2]
+                drop = Ps[2] - fl_pts(rl['pts'][-1], rl['ve'], max(0.01, tb - (ta + tf1 + rl['tc'][-1])))[-1, 2]
                 Ps[2] = min(P[2] + 0.3, zline[2] - zline[0]*(tb - zline[1]) + drop + float(rng.uniform(-1, 1))*0.10*min(k, 10))   # retries: a little higher or lower, to find room
                 Ps[2] = max(Ps[2], P[2] + 0.3*tf1 - 0.5*g*tf1*tf1)   # never lower than a bounce that still leaves upward can reach in this short hop (the line is caught up later); else only a sideways ricochet fits and the ball zigzags out of its lane
                 vout = (Ps - P - 0.5*G*tf1*tf1)/tf1
@@ -363,7 +366,8 @@ else:                                                   # the busier hand plans 
     vs = sorted([[o for o in v if 0.0 <= o <= DUR - 0.05] for v in VOICES], key=len, reverse=True)
     side2 = 1.0 if len(VOICES[0]) >= len(VOICES[1]) else -1.0     # low notes left of high notes
     hitsA = make_hits(vs[0]); TA = [h[0] for h in hitsA]
-    rate = float(np.mean([drop_for(b - a) for a, b in zip(onsets[:-1], onsets[1:]) if b - a < GAP_RAIL]))*len(onsets)/DUR
+    _gaps = [drop_for(b - a) for a, b in zip(onsets[:-1], onsets[1:]) if b - a < GAP_RAIL]
+    rate = float(np.mean(_gaps) if _gaps else DROP_MIN)*len(onsets)/DUR
     ZL = (rate, TA[0], 0.0)                             # the natural descent of the whole song, shared by both balls
     LOOP_D = None                                       # shortcut: two balls do not loop seamlessly, plan both as one cycle if that is ever needed
     segA, plA, rlA, ncA, _ = plan_path(hitsA, block_styles(TA, " (ball 1)"), -0.75, 1.0, zline=ZL)
@@ -387,7 +391,8 @@ def shrink(pk, f):
     pk['c'] = pk['bp'] - pk['n']*(BALL_R + CONTACT_MARGIN + Tk/2) + pk['a']*off*f # top face stays outside the ball
     pk['L'] *= f; pk['D'] *= f
     pk['half'] = np.array([pk['L'], pk['D'], Tk])/2
-    base = pk['c'] - pk['n']*pk['half'][2] + pk['b']*(pk['D']/2 - 0.03)
+    tuck = 0.015 if pk['style'] in ("xylo", "metalplate") else 0.0
+    base = pk['c'] - pk['n']*(pk['half'][2] + tuck) + pk['b']*(pk['D']/2 - 0.03)
     pk['anchors'] = [base + pk['a']*0.3*pk['L'], base - pk['a']*0.3*pk['L']]
 _all = planks + rails
 _z = np.array([o['c'][2] if 'c' in o else o['pts'][:, 2].mean() for o in _all])
@@ -492,8 +497,8 @@ print(f"Camera: every ball stays on screen (never closer than {_edge:.0f} px to 
 # ---------- 4h. watermark positions on the wall ----------
 wm_width = 0.70*W/FOCAL*(CAM_D + WALL_Y)
 wms = []
-if True:                                             # decoration spots down the wall, one every ~3 m (a whole number per loop)
-    z = CTR[:, 2].max() - 3.0; dzw = 3.0*max(1.0, float(_z.mean())/4.1); zlo = CTR[:, 2].min() - 6.0   # further apart when the camera is pulled back, so the wall is not papered with them
+if True:                                             # decoration spots down the wall (much sparser when watermark is the only wall item)
+    z = CTR[:, 2].max() - 3.0; dzw = (10.5 if (NO_DECOR and WM_EMBOSS_DARK) else 3.0)*max(1.0, float(_z.mean())/4.1); zlo = CTR[:, 2].min() - 6.0
     if LOOP_D is not None:                              # a whole number of watermarks per loop
         dzw = -LOOP_D[2]/max(1, round(-LOOP_D[2]/dzw)); zlo = z + LOOP_D[2] + 0.5*dzw
     while z > zlo:
