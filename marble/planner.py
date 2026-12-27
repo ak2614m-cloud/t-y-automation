@@ -416,7 +416,7 @@ def smooth(v, s, d):                                    # camera smoothing; loop
     if LOOP_D is None: return gaussian_filter1d(v, s, mode='nearest')
     return gaussian_filter1d(np.r_[v[:-1] - d, v[:-1], v[:-1] + d, v[-1] + d], s, mode='nearest')[N_FRAMES:2*N_FRAMES + 1]
 
-# ---------- 4g. camera: front-on, follows a smoothed path so the ball moves in frame; every ball is kept on screen ----------
+# ---------- 4g. camera: front-on, pure smooth tracking + exact perspective framing (no hard clipping) ----------
 PPX, PPY = W/2.0, 0.45*H                                # where the camera's aim point sits on screen
 def cam_axes(f, rl):
     r = np.cross(f, [0.0, 0.0, 1.0]); r = r/np.linalg.norm(r)
@@ -425,35 +425,62 @@ def cam_axes(f, rl):
 def proj(X, C, f, r, u):
     d = X - C; z = d @ f; zs = np.maximum(z, 1e-3)
     return np.stack([PPX + FOCAL*(d @ r)/zs, PPY - FOCAL*(d @ u)/zs], -1), z
+def smooth_max(v, win, sig):                            # rolling peak smoothed with a Gaussian (wraps seamlessly when looping)
+    if LOOP_D is None:
+        return gaussian_filter1d(maximum_filter1d(v, win, mode='nearest'), sig, mode='nearest')
+    m = maximum_filter1d(v[:-1], win, mode='wrap')
+    g = gaussian_filter1d(m, sig, mode='wrap')
+    return np.r_[g, g[0]]
 yaw  = np.radians(CAM_YAW_DEG) + 0.025*np.sin(2*np.pi*tf/LOOP_DURATION)
 pit  = np.radians(CAM_PITCH_DEG) + 0.008*np.sin(2*np.pi*tf/LOOP_DURATION + 0.5)
 roll = np.radians(CAM_ROLL_DEG) + 0.012*np.sin(2*np.pi*tf/LOOP_DURATION) + 0.006*np.sin(4*np.pi*tf/LOOP_DURATION + 1.0)
 fwd  = np.stack([np.sin(yaw)*np.cos(pit), np.cos(yaw)*np.cos(pit), -np.sin(pit)], axis=1)
+r_ax = np.cross(fwd, [0.0, 0.0, 1.0]); r_ax /= np.linalg.norm(r_ax, axis=1, keepdims=True)
+u_ax = np.cross(r_ax, fwd)
+_cr, _sr = np.cos(roll)[:, None], np.sin(roll)[:, None]
+r_ax, u_ax = _cr*r_ax + _sr*u_ax, -_sr*r_ax + _cr*u_ax
 KW, KH = W/FOCAL, H/FOCAL                               # view width / height per metre of camera distance
-_bx = np.stack([b[0][:, 0] for b in BALLS]); _bz = np.stack([b[0][:, 2] for b in BALLS])
+_balls = np.stack([b[0] for b in BALLS])                # (n_balls, frames, 3)
 _ldx, _ldz = (0.0, 0.0) if LOOP_D is None else (LOOP_D[0], LOOP_D[2])
-def build_camera(k):
-    """Camera path that keeps every ball within k x the safe zone around the aim point (0.36 of the view sideways, 0.30 above, 0.40 below)."""
-    sx, su, sd = 0.36*k, 0.30*k, 0.40*k
-    need = np.maximum((np.ptp(_bx, 0)/2 + 0.15)/(sx*KW), (np.ptp(_bz, 0) + 0.3)/((su + sd)*KH))   # distance at which the balls fit side by side
-    dist = np.maximum(CAM_D, gaussian_filter1d(maximum_filter1d(need, 6*FPS + 1, mode='nearest'), 0.9*FPS, mode='nearest'))
-    cx = smooth(CTR[:, 0], 0.72*FPS, _ldx); cz = smooth(CTR[:, 2], 0.52*FPS, _ldz)
-    for s in (0.25, 0.12, 0.0):                         # hold the balls inside the zone; a light re-smooth rounds the corner that leaves
-        cx = np.clip(cx, _bx.max(0) - sx*KW*dist, _bx.min(0) + sx*KW*dist)
-        cz = np.clip(cz, _bz.max(0) - su*KH*dist, _bz.min(0) + sd*KH*dist)
-        if s: cx = smooth(cx, s*FPS, _ldx); cz = smooth(cz, s*FPS, _ldz)
-    cz = cz - 0.10*KH*dist                              # look ahead: frame sits a little below the ball, so the next blocks show early
-    return cx, cz, np.stack([cx, np.zeros_like(cx), cz], axis=1) - fwd*dist[:, None]
+_pad_x, _pad_y, _mr = 0.08*W, 0.06*H, 1.6*BALL_R        # screen-edge padding (px) + ball radius with squash room (m)
+_alL, _alR = (PPX - _pad_x)/FOCAL, (W - _pad_x - PPX)/FOCAL
+_beT, _beB = (PPY - _pad_y)/FOCAL, (H - _pad_y - PPY)/FOCAL
 def balls_px(cam):                                      # where each ball is drawn, every frame (the renderer's own projection)
-    r = np.cross(fwd, [0.0, 0.0, 1.0]); r /= np.linalg.norm(r, axis=1, keepdims=True); u = np.cross(r, fwd)
-    c, s = np.cos(roll)[:, None], np.sin(roll)[:, None]; r, u = c*r + s*u, -s*r + c*u
-    d = np.stack([b[0] for b in BALLS]) - cam; z = (d*fwd).sum(-1)
-    return np.stack([PPX + FOCAL*(d*r).sum(-1)/z, PPY - FOCAL*(d*u).sum(-1)/z], -1), z
-for _k in (1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4):          # checked with the real projection: tighten the zone until no ball is cut by the frame edge
-    fx_, fz_, cam = build_camera(_k)
-    _q, _z = balls_px(cam); _m = 1.6*FOCAL*BALL_R/_z     # each ball's radius on screen, plus room for its squash
+    d = _balls - cam; z = (d*fwd).sum(-1)
+    return np.stack([PPX + FOCAL*(d*r_ax).sum(-1)/z, PPY - FOCAL*(d*u_ax).sum(-1)/z], -1), z
+def need_dist(cx, cz):                                  # exact minimum distance per frame so every ball stays inside the padded frame
+    aim = np.stack([cx, np.zeros_like(cx), cz], axis=1)
+    dB = _balls - aim[None]
+    df, dr, du = (dB*fwd[None]).sum(-1), (dB*r_ax[None]).sum(-1), (dB*u_ax[None]).sum(-1)
+    req = np.maximum.reduce([(-dr + _mr)/_alL - df, (dr + _mr)/_alR - df,
+                             (du + _mr)/_beT - df, (-du + _mr)/_beB - df, 0.8 - df]).max(axis=0)
+    return np.maximum(CAM_D, req)
+fx_ = smooth(CTR[:, 0], 0.72*FPS, _ldx)
+fz_ = smooth(CTR[:, 2], 0.52*FPS, _ldz) - 0.10*KH*CAM_D # look ahead: frame sits a little below the ball, so the next blocks show early
+# Smoothly nudge the aim inside the exact projected bounds (yaw/pitch/roll aware) instead of hard-clipping at the edges
+_dx_l = r_ax[:, 0] + _alL*fwd[:, 0]; _dx_r = r_ax[:, 0] - _alR*fwd[:, 0]
+_qx = _balls - np.stack([np.zeros_like(fz_), np.zeros_like(fz_), fz_], axis=1)[None] + (fwd*CAM_D)[None]
+_cx_hi = ((_qx*(r_ax + _alL*fwd)[None]).sum(-1) - _mr).min(axis=0)/np.maximum(_dx_l, 1e-3)
+_cx_lo = ((_qx*(r_ax - _alR*fwd)[None]).sum(-1) + _mr).max(axis=0)/np.maximum(_dx_r, 1e-3)
+_tx = np.where(_cx_lo <= _cx_hi, np.clip(fx_, _cx_lo, _cx_hi), 0.5*(_cx_lo + _cx_hi))
+fx_ = fx_ + smooth(_tx - fx_, 0.35*FPS, 0.0)
+_dz_t = u_ax[:, 2] - _beT*fwd[:, 2]; _dz_b = u_ax[:, 2] + _beB*fwd[:, 2]
+_qz = _balls - np.stack([fx_, np.zeros_like(fx_), np.zeros_like(fx_)], axis=1)[None] + (fwd*CAM_D)[None]
+_cz_lo = ((_qz*(u_ax - _beT*fwd)[None]).sum(-1) + _mr).max(axis=0)/np.maximum(_dz_t, 1e-3)
+_cz_hi = ((_qz*(u_ax + _beB*fwd)[None]).sum(-1) - _mr).min(axis=0)/np.maximum(_dz_b, 1e-3)
+_tz = np.where(_cz_lo <= _cz_hi, np.clip(fz_, _cz_lo, _cz_hi), 0.5*(_cz_lo + _cz_hi))
+fz_ = fz_ + smooth(_tz - fz_, 0.30*FPS, 0.0)
+# Smoothly pull back only when a wide excursion still exceeds the padded projection (no hard clipping, no sudden snaps)
+_need = need_dist(fx_, fz_)
+_dist = smooth_max(_need, 2*int(1.6*FPS) + 1, 0.65*FPS)
+cam = np.stack([fx_, np.zeros_like(fx_), fz_], axis=1) - fwd*_dist[:, None]
+_q, _z = balls_px(cam); _m = 1.6*FOCAL*BALL_R/_z        # each ball's radius on screen, plus room for its squash
+_in = float(np.minimum.reduce([_q[..., 0] - _m, W - _q[..., 0] - _m, _q[..., 1] - _m, H - _q[..., 1] - _m]).min())
+if _in < 0:                                             # rare extreme spike: smooth constant lift so zero frames clip
+    _dist = _dist + float(np.maximum(0.0, _need - _dist).max())
+    cam = np.stack([fx_, np.zeros_like(fx_), fz_], axis=1) - fwd*_dist[:, None]
+    _q, _z = balls_px(cam); _m = 1.6*FOCAL*BALL_R/_z
     _in = float(np.minimum.reduce([_q[..., 0] - _m, W - _q[..., 0] - _m, _q[..., 1] - _m, H - _q[..., 1] - _m]).min())
-    if _in >= 0: break
 _edge = float(np.minimum.reduce([_q[..., 0], W - _q[..., 0], _q[..., 1], H - _q[..., 1]]).min())
 print(f"Camera: every ball stays on screen (never closer than {_edge:.0f} px to an edge; distance {_z.min():.1f}-{_z.max():.1f} m)" if _in >= 0
       else f"WARNING: a ball still gets within {-_in:.0f} px of leaving the frame")
