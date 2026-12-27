@@ -456,7 +456,7 @@ def need_dist(cx, cz):                                  # exact minimum distance
                              (du + _mr)/_beT - df, (-du + _mr)/_beB - df, 0.8 - df]).max(axis=0)
     return np.maximum(CAM_D, req)
 fx_ = smooth(CTR[:, 0], 0.72*FPS, _ldx)
-fz_ = smooth(CTR[:, 2], 0.52*FPS, _ldz) + 0.08*KH*CAM_D # leave headroom above the ball (~57% down) for punchline text
+fz_ = smooth(CTR[:, 2], 0.52*FPS, _ldz)                 # keep the ball centered vertically (~50% down)
 # Smoothly nudge the aim inside the exact projected bounds (yaw/pitch/roll aware) instead of hard-clipping at the edges
 _dx_l = r_ax[:, 0] + _alL*fwd[:, 0]; _dx_r = r_ax[:, 0] - _alR*fwd[:, 0]
 _qx = _balls - np.stack([np.zeros_like(fz_), np.zeros_like(fz_), fz_], axis=1)[None] + (fwd*CAM_D)[None]
