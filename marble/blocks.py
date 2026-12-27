@@ -34,8 +34,9 @@ def outline(shape, hL, hD):
     if shape == "chamfer":
         k = 0.3*hD/hL
         return np.array([(-1, -0.7), (-1+k, -1), (1-k, -1), (1, -0.7), (1, 0.7), (1-k, 1), (-1+k, 1), (-1, 0.7)])
-    if shape == "round":                                # rounded rectangle: a quarter circle on each corner
-        rv = 0.42; ru = rv*hD/hL; t = np.linspace(0, np.pi/2, 7)
+    if shape in ("round", "bar_round"):                 # rounded rectangle: quarter circle on each corner
+        rv = 0.18 if shape == "bar_round" else 0.42
+        ru = rv*hD/hL; t = np.linspace(0, np.pi/2, 7)
         return np.vstack([np.stack([sx*(1 - ru) + ru*np.cos(a0 + t), sy*(1 - rv) + rv*np.sin(a0 + t)], 1)
                           for sx, sy, a0 in ((1, 1, 0.0), (-1, 1, np.pi/2), (-1, -1, np.pi), (1, -1, 1.5*np.pi))])
     return np.array([(-1.0, -1), (1, -1), (1, 1), (-1, 1)])
@@ -82,12 +83,29 @@ def det_panel(frame, F, gi, lit, hot, glow):            # inset light panel + sp
         ring = ctr + R*k*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi])
         cv2.fillConvexPoly(frame, fx(F.PJ(ring)[0]), col, AA, SHIFT)
 
-def det_dots(frame, F, gi, lit, hot, glow):             # the two mounting holes of a xylophone bar
+def det_dots(frame, F, gi, lit, hot, glow):             # the two recessed peg holes of a xylophone bar
     if not top_visible(F, gi): return
-    R = 0.28*half[gi, 1]
-    for u in (-0.72, 0.72):
+    R = (0.20 if MESH[gi]["st"]["lit"] == "pastel" else 0.28)*half[gi, 1]
+    for u in (-0.70 if MESH[gi]["st"]["lit"] == "pastel" else -0.72, 0.70 if MESH[gi]["st"]["lit"] == "pastel" else 0.72):
         ring = top_pts(gi, [(u, 0.0)])[0] + R*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi])
-        cv2.fillConvexPoly(frame, fx(F.PJ(ring)[0]), (30, 26, 24), AA, SHIFT)
+        if MESH[gi]["st"]["lit"] == "pastel":
+            rim = top_pts(gi, [(u, 0.0)])[0] + (R*1.28)*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi])
+            cv2.fillConvexPoly(frame, fx(F.PJ(rim)[0]), (58, 56, 62), AA, SHIFT)
+        cv2.fillConvexPoly(frame, fx(F.PJ(ring)[0]), (24, 24, 28), AA, SHIFT)
+
+def det_rivets(frame, F, gi, lit, hot, glow):           # two tiny glossy silver rivets on a brushed metal plate
+    if not top_visible(F, gi): return
+    R = 0.16*half[gi, 1]
+    for u in (-0.70, 0.70):
+        ctr = top_pts(gi, [(u, 0.0)])[0]
+        outer = ctr + R*1.18*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi])
+        dome = ctr + R*0.92*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi])
+        cv2.fillConvexPoly(frame, fx(F.PJ(outer)[0]), (28, 30, 36), AA, SHIFT)
+        cv2.fillConvexPoly(frame, fx(F.PJ(dome)[0]), (188, 194, 206), AA, SHIFT)
+        q_hi, z_hi = F.PJ((ctr - pa[gi]*R*0.28 - pb[gi]*R*0.22)[None])
+        if z_hi[0] > 0.3:
+            rr = max(SUB//2, int(FOCAL*R*0.38/z_hi[0]*SUB))
+            cv2.circle(frame, (int(fx(q_hi[0])[0]), int(fx(q_hi[0])[1])), rr, (250, 252, 255), -1, AA, SHIFT)
 
 def disc(frame, F, ctr, e1, e2, R, col):                # filled circle lying in the plane of e1, e2
     ring = ctr + R*(np.cos(ang)[:, None]*e1 + np.sin(ang)[:, None]*e2)
@@ -118,7 +136,7 @@ def det_keys(frame, F, gi, lit, hot, glow):             # one octave on the top:
         cv2.fillConvexPoly(frame, fx(F.PJ(top_pts(gi, [(u - h, -0.05), (u + h, -0.05), (u + h, 0.96), (u - h, 0.96)]))[0]),
                            (22, 22, 28), AA, SHIFT)
 
-DETAILS = dict(grille=det_grille, panel=det_panel, dots=det_dots, speaker=det_speaker, keys=det_keys)
+DETAILS = dict(grille=det_grille, panel=det_panel, dots=det_dots, speaker=det_speaker, keys=det_keys, rivets=det_rivets)
 
 KEY = LIGHT + np.array([0.0, -0.7, 0.6]); KEY /= np.linalg.norm(KEY)   # shading light of the realistic blocks: the sun, lifted towards the viewer so faces we see are lit
 def lighting(F, gi):                                    # (half vector for highlights, unit vector to the camera) at a block
@@ -126,6 +144,132 @@ def lighting(F, gi):                                    # (half vector for highl
     return H/np.linalg.norm(H), V
 def poly(frame, F, P3, col):                            # flat-filled polygon from 3D points
     cv2.fillConvexPoly(frame, fx(F.PJ(P3)[0]), tup(np.clip(col, 0, 255)), AA, SHIFT)
+
+def draw_caustic_on_block(frame, F, gi, lit, fl, qt, gain=0.45):
+    """Restrained physical hit feedback on top of a block: tight contact shadow + refracted coloured caustic pool."""
+    if HIT_FX != "caustic": return
+    lo, hi = qt.min(0), qt.max(0)
+    x0 = max(0, int(np.floor(lo[0])) - 2); x1 = min(W, int(np.ceil(hi[0])) + 2)
+    y0 = max(0, int(np.floor(lo[1])) - 2); y1 = min(H, int(np.ceil(hi[1])) + 2)
+    rw, rh = x1 - x0, y1 - y0
+    if rw < 3 or rh < 3: return
+    mask = None
+    s_dir = SUNv - float(SUNv @ pn[gi])*pn[gi]          # shadow / caustic direction across the top face (downward-right)
+    sn = float(np.linalg.norm(s_dir))
+    s_dir = s_dir/sn if sn > 1e-6 else pa[gi]
+    for j, (bpos, _zb) in enumerate(F.BS):
+        db = bpos - pc[gi]
+        u = float(db @ pa[gi]); v = float(db @ pb[gi]); h = float(db @ pn[gi]) - (half[gi, 2] + BALL_R)
+        if abs(u) > half[gi, 0] + BALL_R*0.85 or abs(v) > half[gi, 1] + BALL_R*0.85 or h < -0.06 or h > 0.56:
+            continue
+        cl = float(np.clip(1.0 - max(0.0, h)/0.44, 0.0, 1.0)**1.65)
+        if cl <= 0.02: continue
+        if mask is None:
+            mask = np.zeros((rh, rw), np.uint8)
+            cv2.fillConvexPoly(mask, fx(qt - (x0, y0)), 255, AA, SHIFT)
+        cp = pc[gi] + np.clip(u, -half[gi, 0]*0.92, half[gi, 0]*0.92)*pa[gi] + np.clip(v, -half[gi, 1]*0.92, half[gi, 1]*0.92)*pb[gi] + pn[gi]*(half[gi, 2] + 0.002)
+        # 1) Tight dark elliptical contact shadow directly underneath the marble
+        sh_ctr = cp + s_dir*min(0.075, max(0.0, h)*0.22)
+        r_sh = BALL_R*(0.62 + 0.55*max(0.0, h))
+        sh_ring = F.PJ(sh_ctr + r_sh*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi]))[0]
+        sh_m = np.zeros((rh, rw), np.float32)
+        cv2.fillConvexPoly(sh_m, fx(sh_ring - (x0, y0)), 1.0, AA, SHIFT)
+        sh_m = cv2.GaussianBlur(sh_m, (0, 0), max(1.2, (3.2 + 8.0*max(0.0, h))*S))
+        # 2) Refracted coloured caustic pool shifted slightly along the key-light ray
+        c_ctr = cp + s_dir*0.055
+        r_ca = BALL_R*(0.78 + 0.25*max(0.0, h))
+        ca_ring = F.PJ(c_ctr + r_ca*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi]))[0]
+        ca_m = np.zeros((rh, rw), np.float32)
+        cv2.fillConvexPoly(ca_m, fx(ca_ring - (x0, y0)), 1.0, AA, SHIFT)
+        ca_m = cv2.GaussianBlur(ca_m, (0, 0), max(1.8, 7.5*S))
+        ca_col = (f3(84, 182, 255) if j == 0 else f3(255, 148, 36)) if (BALL_STYLE == "glass_swirl" and len(F.BS) == 2) else GGL[gi]
+        m_a = (mask.astype(np.float32)/255.0)
+        roi = frame[y0:y1, x0:x1].astype(np.float32)
+        roi *= (1.0 - (0.52*cl*sh_m*m_a)[..., None])
+        roi += (ca_m*m_a*cl*gain)[..., None]*ca_col
+        frame[y0:y1, x0:x1] = np.clip(roi, 0, 255).astype(np.uint8)
+    # Soft lingering refracted pool immediately after block impact
+    since = F.t - hit_t[gi]
+    if lit and aud[gi] and 0.0 <= since < 0.30:
+        fade = float(np.exp(-8.5*since))
+        if fade > 0.04:
+            if mask is None:
+                mask = np.zeros((rh, rw), np.uint8)
+                cv2.fillConvexPoly(mask, fx(qt - (x0, y0)), 255, AA, SHIFT)
+            cp = pc[gi] + pn[gi]*(half[gi, 2] + 0.002)
+            r_ca = BALL_R*(0.92 + 0.65*since)
+            ca_ring = F.PJ(cp + r_ca*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi]))[0]
+            ca_m = np.zeros((rh, rw), np.float32)
+            cv2.fillConvexPoly(ca_m, fx(ca_ring - (x0, y0)), 1.0, AA, SHIFT)
+            ca_m = cv2.GaussianBlur(ca_m, (0, 0), max(2.0, 9.0*S))
+            m_a = (mask.astype(np.float32)/255.0)
+            roi = frame[y0:y1, x0:x1].astype(np.float32)
+            roi += (ca_m*m_a*fade*gain*0.58)[..., None]*GGL[gi]
+            frame[y0:y1, x0:x1] = np.clip(roi, 0, 255).astype(np.uint8)
+
+def draw_pastel_bar(frame, F, gi, lit, fl):
+    """Satin-matte pastel xylophone bar: stays pastel before and after hit, soft bevel, peg holes, caustic contact."""
+    m = MESH[gi]; st = m["st"]; K = len(m["top"])
+    q, _ = F.PJ(np.vstack([m["top"], m["bot"]])); qt, qb = q[:K], q[K:]
+    bd = st["bodies"][SRC[gi] % len(st["bodies"])] if "bodies" in st else st["body"]
+    b1, b2 = f3(*bd[0]), f3(*bd[1])
+    glow = GGL[gi]; hot = np.minimum(255, glow + 40 + 90*fl)
+    for j in np.nonzero(np.einsum('kj,kj->k', m["sn"], F.C - m["sc"]) > 0)[0]:
+        j2 = (j + 1) % K
+        sh = 0.56 + 0.44*max(0.0, float(m["sn"][j] @ KEY))
+        grad_face(frame, np.array([qt[j], qt[j2], qb[j2], qb[j]]), b1*sh, b2*sh, None, 0.0)
+    if not top_visible(F, gi):
+        grad_face(frame, qb, b2*0.52, b2*0.38, None, 0.0)
+        return
+    tsh = 0.88 + 0.12*max(0.0, float(pn[gi] @ KEY))
+    lift = 10.0*fl if lit else 0.0
+    grad_face(frame, qt, np.minimum(255, b1*tsh*1.08 + lift), np.minimum(255, b2*tsh*1.05 + lift), None, 0.0)
+    inner = F.PJ(top_pts(gi, m["uv"]*0.90))[0]
+    grad_face(frame, inner, np.minimum(255, b1*tsh + lift), np.minimum(255, (b1*0.76 + b2*0.24)*tsh + lift), None, 0.06)
+    for d in st.get("detail", ()): DETAILS[d](frame, F, gi, lit, hot, glow)
+    draw_caustic_on_block(frame, F, gi, lit, fl, qt, gain=0.34)
+
+def draw_metal_plate(frame, F, gi, lit, fl):
+    """Brushed dark gunmetal plate with bright mirror-chrome beveled front edge, silver rivets, and caustic pool."""
+    m = MESH[gi]; st = m["st"]; K = len(m["top"])
+    q, _ = F.PJ(np.vstack([m["top"], m["bot"]])); qt, qb = q[:K], q[K:]
+    b1, b2 = f3(*st["body"][0]), f3(*st["body"][1])
+    Hv, _ = lighting(F, gi)
+    glow = GGL[gi]; hot = np.minimum(255, glow + 40 + 90*fl)
+    for j in np.nonzero(np.einsum('kj,kj->k', m["sn"], F.C - m["sc"]) > 0)[0]:
+        j2 = (j + 1) % K; n = m["sn"][j]
+        if float(n @ pb[gi]) < -0.5:                                    # mirror-chrome front beveled edge
+            spec = max(0.0, float(n @ Hv))**12
+            c_hi = np.minimum(255, f3(236, 240, 248) + 20.0*spec)
+            c_lo = np.minimum(255, f3(106, 114, 126) + 55.0*spec)
+            grad_face(frame, np.array([qt[j], qt[j2], qb[j2], qb[j]]), c_hi, c_lo, None, 0.45)
+        else:
+            sh = 0.48 + 0.52*max(0.0, float(n @ KEY))
+            grad_face(frame, np.array([qt[j], qt[j2], qb[j2], qb[j]]), b1*sh*1.1, b2*sh*0.9, None, 0.10)
+    if not top_visible(F, gi):
+        grad_face(frame, qb, b2*0.48, b2*0.32, None, 0.0)
+        return
+    grad_face(frame, qt, f3(240, 244, 250), f3(118, 126, 138), None, 0.30)  # chrome bevel rim
+    inner = F.PJ(top_pts(gi, m["uv"]*0.92))[0]
+    tsh = 0.84 + 0.16*max(0.0, float(pn[gi] @ KEY))
+    grad_face(frame, inner, b1*tsh*1.18, b2*tsh*0.88, None, 0.14)
+    # Brushed-metal fine directional streaks along the plate length (clipped to inner top polygon)
+    lo, hi = inner.min(0), inner.max(0)
+    x0 = max(0, int(np.floor(lo[0])) - 1); x1 = min(W, int(np.ceil(hi[0])) + 1)
+    y0 = max(0, int(np.floor(lo[1])) - 1); y1 = min(H, int(np.ceil(hi[1])) + 1)
+    if x1 - x0 > 4 and y1 - y0 > 4:
+        bm = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        cv2.fillConvexPoly(bm, fx(inner - (x0, y0)), 255, AA, SHIFT)
+        streak = np.zeros((y1 - y0, x1 - x0), np.float32)
+        for u in np.linspace(-0.88, 0.88, 11):
+            p_a = F.PJ(top_pts(gi, [(u, -0.88)]))[0][0] - (x0, y0)
+            p_b = F.PJ(top_pts(gi, [(u, 0.88)]))[0][0] - (x0, y0)
+            cv2.line(streak, (int(round(p_a[0])), int(round(p_a[1]))), (int(round(p_b[0])), int(round(p_b[1]))), 1.0, 1, AA)
+        al = (bm > 0).astype(np.float32)*streak*0.09
+        roi = frame[y0:y1, x0:x1].astype(np.float32)
+        frame[y0:y1, x0:x1] = np.clip(roi + al[..., None]*f3(210, 218, 232), 0, 255).astype(np.uint8)
+    for d in st.get("detail", ()): DETAILS[d](frame, F, gi, lit, hot, glow)
+    draw_caustic_on_block(frame, F, gi, lit, fl, qt, gain=0.72)
 
 WOOD_AO = ((0.0, 0.5, 1.00), (0.5, 0.8, 0.90), (0.8, 1.0, 0.76))   # along the tube, mouth -> wall: it darkens towards the wall
 def draw_tube(frame, F, gi, lit, fl):
@@ -167,6 +311,8 @@ def draw_block(frame, F, gi, lit, fl):
     """One block of a BLOCKS family: shaded sides, top face, then whatever lights up when it is hit."""
     m = MESH[gi]; st = m["st"]; K = len(m["top"])
     if st["shape"] == "tube": return draw_tube(frame, F, gi, lit, fl)
+    if st["lit"] == "pastel": return draw_pastel_bar(frame, F, gi, lit, fl)
+    if st["lit"] == "metalplate": return draw_metal_plate(frame, F, gi, lit, fl)
     q, _ = F.PJ(np.vstack([m["top"], m["bot"]])); qt, qb = q[:K], q[K:]
     bd = st["bodies"][SRC[gi] % len(st["bodies"])] if "bodies" in st else st["body"]
     b1, b2 = f3(*bd[0]), f3(*bd[1])
@@ -215,9 +361,9 @@ if ARMS:                                                # one bent arm per block
     _ft = _el + np.array([-0.55 if ARMS is True else -float(ARMS), 0.0, 0.0]); _ft[:, 1] = WALL_Y   # ARMS = a number: sideways reach (m)
     ARM = np.stack([_bc, _el, _ft], axis=1); ARM_W = to_wall(ARM)
 
-PIN_W, PIN_FOOT = (0.009, 0.016) if RAIL_STYLE == "wire" else (0.018, 0.03)   # wire hardware: thin stems, small wall plates
+PIN_W, PIN_FOOT = (0.011, 0.024) if (RAIL_STYLE == "wire" and HIT_FX == "caustic") else ((0.009, 0.016) if RAIL_STYLE == "wire" else (0.018, 0.03))
 def layer_rods(F, frame):
-    """The pins that hold each block to the wall, with their chrome feet."""
+    """The pins that hold each block to the wall, with their chrome feet/anchor discs."""
     sel = F.sel
     if not len(sel): return
     if ARMS:
@@ -236,6 +382,15 @@ def layer_rods(F, frame):
         QF = fx(F2[kr]); RF = (FOCAL*PIN_FOOT/ZF[kr]*SUB).astype(int)
         for a in range(len(kr)):
             for j in (0, 1):
-                cv2.circle(frame, (int(QF[a, j, 0]), int(QF[a, j, 1])), int(RF[a, j]), (150, 154, 168), -1, AA, SHIFT)
-        cv2.polylines(frame, list(fx(np.stack([F2[kr], A2[kr]], axis=2).reshape(-1, 2, 2))), False,
-                      ROD_COL, max(1, int(round(FOCAL*PIN_W/F.zB))), AA, SHIFT)
+                cx, cy, rr = int(QF[a, j, 0]), int(QF[a, j, 1]), max(SUB, int(RF[a, j]))
+                if HIT_FX == "caustic":
+                    cv2.circle(frame, (cx, cy), int(rr*1.12), (76, 82, 92), -1, AA, SHIFT)
+                    cv2.circle(frame, (cx, cy), rr, (194, 200, 210), -1, AA, SHIFT)
+                    cv2.circle(frame, (cx - rr//4, cy - rr//4), max(SUB//2, rr//3), (245, 248, 255), -1, AA, SHIFT)
+                else:
+                    cv2.circle(frame, (cx, cy), rr, (150, 154, 168), -1, AA, SHIFT)
+        seg = list(fx(np.stack([F2[kr], A2[kr]], axis=2).reshape(-1, 2, 2)))
+        pw = max(1, int(round(FOCAL*PIN_W/F.zB)))
+        cv2.polylines(frame, seg, False, ROD_COL, pw, AA, SHIFT)
+        if HIT_FX == "caustic":
+            cv2.polylines(frame, [s - [0, SUB] for s in seg], False, (226, 232, 240), max(1, pw//2), AA, SHIFT)
