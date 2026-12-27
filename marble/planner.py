@@ -417,7 +417,7 @@ def smooth(v, s, d):                                    # camera smoothing; loop
     return gaussian_filter1d(np.r_[v[:-1] - d, v[:-1], v[:-1] + d, v[-1] + d], s, mode='nearest')[N_FRAMES:2*N_FRAMES + 1]
 
 # ---------- 4g. camera: front-on, pure smooth tracking + exact perspective framing (no hard clipping) ----------
-PPX, PPY = W/2.0, 0.45*H                                # where the camera's aim point sits on screen
+PPX, PPY = W/2.0, 0.50*H                                # where the camera's aim point sits on screen
 def cam_axes(f, rl):
     r = np.cross(f, [0.0, 0.0, 1.0]); r = r/np.linalg.norm(r)
     u = np.cross(r, f); c, s = np.cos(rl), np.sin(rl)
@@ -456,7 +456,7 @@ def need_dist(cx, cz):                                  # exact minimum distance
                              (du + _mr)/_beT - df, (-du + _mr)/_beB - df, 0.8 - df]).max(axis=0)
     return np.maximum(CAM_D, req)
 fx_ = smooth(CTR[:, 0], 0.72*FPS, _ldx)
-fz_ = smooth(CTR[:, 2], 0.52*FPS, _ldz) - 0.10*KH*CAM_D # look ahead: frame sits a little below the ball, so the next blocks show early
+fz_ = smooth(CTR[:, 2], 0.52*FPS, _ldz) + 0.08*KH*CAM_D # leave headroom above the ball (~57% down) for punchline text
 # Smoothly nudge the aim inside the exact projected bounds (yaw/pitch/roll aware) instead of hard-clipping at the edges
 _dx_l = r_ax[:, 0] + _alL*fwd[:, 0]; _dx_r = r_ax[:, 0] - _alR*fwd[:, 0]
 _qx = _balls - np.stack([np.zeros_like(fz_), np.zeros_like(fz_), fz_], axis=1)[None] + (fwd*CAM_D)[None]
