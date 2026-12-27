@@ -70,7 +70,9 @@ assert len(sec_lab) == len(sec_t) + 1 and min(sec_lab) >= 0
 print("Sections:", "  ".join(f"{a:.1f}s {BLOCK_ORDER[l % len(BLOCK_ORDER)]}" for a, l in zip(np.r_[0.0, sec_t], sec_lab)))
 
 def block_styles(T, who="", shift=0):
-    """Block family per hit: the theme's section family (shift: the second ball takes the next family), or the recognised instrument's."""
+    """Block family per hit: lane-locked in pastel_glass dual-ball mode, else section family or recognised instrument."""
+    if TWO and BLOCK_ORDER == ("xylo", "metalplate"):
+        return [BLOCK_ORDER[shift % 2]]*len(T)
     if len(BLOCK_ORDER) > 1:
         st = [BLOCK_ORDER[(sec_lab[int(np.searchsorted(sec_t, t, side='right'))] + shift) % len(BLOCK_ORDER)] for t in T]
     else:
@@ -140,6 +142,7 @@ def make_plank(Pc, vin, vout, audible, t, k, style, small=False, sc=1.0):
                 anchors=[base + a*0.3*L, base - a*0.3*L])
 
 WAVE = 0.035 if RAIL_STYLE == "neon" else 0.0          # depth (m) of the waves in a neon rail
+DIP  = RAIL_DIP if RAIL_STYLE == "wire" else 0.0       # depth (m) of the shallow concave trough in a wire rail
 def make_rail(Ps, vin, sd, tr):
     s0 = float(np.clip(0.30/tr, 0.10, 0.30))*float(rng.uniform(0.85, 1.15)); s1 = 0.25*s0
     tau0 = np.array([sd, 0.0, -s0]); tau0 /= np.linalg.norm(tau0)
@@ -148,6 +151,7 @@ def make_rail(Ps, vin, sd, tr):
         xs = np.linspace(0.0, Lx, max(16, int(Lx/0.02)))
         zs = -(s0*xs + (s1 - s0)*xs**2/(2*Lx))
         if WAVE: zs = zs - 0.5*WAVE*(1 - np.cos(2*np.pi*max(1, round(Lx/0.55))*xs/Lx))   # dips below the line: the ball only gains speed in them
+        if DIP:  zs = zs - DIP*(np.sin(np.pi*xs/Lx)**1.6)                                # shallow concave scoop between notes (smooth ends, always speeds up inside)
         v = np.sqrt(v0*v0 + 2*KROLL*g*(-zs))
         ds = np.hypot(np.diff(xs), np.diff(zs))
         tc = np.concatenate([[0.0], np.cumsum(ds/(0.5*(v[1:] + v[:-1])))])
@@ -167,7 +171,7 @@ def make_rail(Ps, vin, sd, tr):
     cl = np.vstack([cl[0] - tau[0]*np.array([0.18, 0.12, 0.06])[:, None], cl])
     front = cl.copy(); front[:, 1] -= RAIL_HALF
     back = cl.copy();  back[:, 1] += RAIL_HALF
-    ns = 2 if WAVE else max(3, int(round(xs[-1]/(0.45 if RAIL_STYLE == 'wire' else 0.22))) + 1)   # one rung every ~22 cm -> ladder look (wire: every ~45 cm, neon: two brackets)
+    ns = 2 if (WAVE or DIP) else max(3, int(round(xs[-1]/(0.45 if RAIL_STYLE == 'wire' else 0.22))) + 1)   # 2 end brackets for wire-dip/neon rails
     sidx = np.unique(np.linspace(2, len(cl) - 2, ns).astype(int))
     return dict(pts=pts, tc=tc, om=np.cross(nup, tau*v[:, None])/BALL_R, ve=v[-1]*tau[-1],
                 front=front, back=back, sidx=sidx, body=np.vstack([front[::2], back[::2]]),

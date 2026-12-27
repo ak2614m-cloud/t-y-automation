@@ -1,4 +1,4 @@
-"""Effects: impact dust, glow bloom around lit blocks, and the shadow layer."""
+"""Effects: impact dust, glow bloom (or restrained micro-glint under caustic mode), trail, and the shadow layer."""
 from .common import *
 from .wall import SH_LUT
 from .blocks import *
@@ -9,7 +9,7 @@ from .props import PROP_L
 DU        = BALL_R/35.0                 # V5 world unit -> metres (V5 ball radius was 35)
 N_DUST    = 14
 DUST_LIFE = 1.0/(0.036*60.0)            # V5 faded 0.036 per frame at 60 fps -> ~0.46 s
-IMPACT_LIFE = 0.36                     # short particle and shockwave burst
+IMPACT_LIFE = 0.36                      # short particle and shockwave burst
 DUST_G    = np.array([0.0, 0.0, -480.0*DU])
 DUST_COL  = np.minimum(255.0, GGL + 70.0)               # V5: glow colour brightened by 70
 drng = np.random.default_rng(2026)
@@ -58,7 +58,23 @@ def layer_impact_rings(F, frame):
         cv2.polylines(frame, [fx(ring2)], True, tup(col), max(1, int(round(2.5*S*life))), AA, SHIFT)
 
 def layer_bloom(F, frame):
-    """Glow halo around lit blocks, tinted with each block's glow colour."""
+    """Glow halo around lit blocks (or tiny sharp micro-spark glint only when HIT_FX == 'caustic')."""
+    if HIT_FX == "caustic":
+        for k in F.order:
+            gi = F.sel[k]; d = float(F.since[k])
+            if not aud[gi] or d < 0.0 or d >= 0.09: continue
+            q, zq = F.PJ(contact[gi:gi+1])
+            if zq[0] <= 0.3: continue
+            fade = (1.0 - d/0.09)**1.4
+            xi, yi = int(round(float(q[0, 0]))), int(round(float(q[0, 1])))
+            r = max(2, int(round(8.0*S*fade)))
+            if xi - r < 0 or yi - r < 0 or xi + r >= W or yi + r >= H: continue
+            col = tup(np.minimum(255.0, GGL[gi]*0.35 + 220.0)*fade)
+            th = max(1, int(round(1.5*S)))
+            cv2.line(frame, (xi - r, yi), (xi + r, yi), col, th, AA)
+            cv2.line(frame, (xi, yi - r), (xi, yi + r), col, th, AA)
+            cv2.circle(frame, (xi, yi), max(1, int(round(2.5*S*fade))), col, -1, AA)
+        return
     for k in F.order:
         if F.gl[k] <= 0: continue
         gi = F.sel[k]
@@ -91,19 +107,24 @@ def layer_shadows(F):
         if ARMS: rs = PJ(ARM_W[sel])[0]
         cv2.polylines(soft, list(fx(rs, 0.25)), False, 255, 1, AA, SHIFT)
         cv2.polylines(sharp, list(fx(rs, 0.5)), False, 200, TH2, AA, SHIFT)
+    wire_sh = (RAIL_STYLE == "wire" and HIT_FX == "caustic")
     for k in F.rsel:
         R_ = RL[k]
         fw, _ = PJ(R_["fr_w"]); bw, _ = PJ(R_["bk_w"])
         if not onscreen(np.vstack([fw, bw]), 200): continue
         for arr in (fw, bw):
-            cv2.polylines(soft, [fx(arr, 0.25)], False, 255, 2, AA, SHIFT)
-            cv2.polylines(sharp, [fx(arr, 0.5)], False, 255, TH2 + 1, AA, SHIFT)
+            cv2.polylines(soft, [fx(arr, 0.25)], False, 200 if wire_sh else 255, 1 if wire_sh else 2, AA, SHIFT)
+            cv2.polylines(sharp, [fx(arr, 0.5)], False, 190 if wire_sh else 255, 1 if wire_sh else TH2 + 1, AA, SHIFT)
         aw, _ = PJ(R_["an_w"]); ftw, _ = PJ(R_["ft"])
-        cv2.polylines(soft, list(fx(np.stack([aw, ftw], 1), 0.25)), False, 255, 1, AA, SHIFT)
+        cv2.polylines(soft, list(fx(np.stack([aw, ftw], 1), 0.25)), False, 200 if wire_sh else 255, 1, AA, SHIFT)
     for p in PROP_L:
-        if abs(p["c"][2] - F.B[2]) > 7: continue
+        if abs(p["c"][2] - F.B[2]) > 8: continue
         hull = cv2.convexHull(PJ(p["wall"])[0].astype(np.float32)).reshape(-1, 2)
         cv2.fillConvexPoly(soft, fx(hull, 0.25), 255, AA, SHIFT); cv2.fillConvexPoly(sharp, fx(hull, 0.5), 255, AA, SHIFT)
+        if "arm_w" in p:
+            aw, _ = PJ(p["arm_w"])
+            cv2.polylines(soft, [fx(aw, 0.25)], False, 220, 1, AA, SHIFT)
+            cv2.polylines(sharp, [fx(aw, 0.5)], False, 210, TH2, AA, SHIFT)
     for B, _ in F.BS:
         BW, _ = PJ(to_wall(B + BALL_R*RING))
         bh = cv2.convexHull(BW.astype(np.float32)).reshape(-1, 2)
