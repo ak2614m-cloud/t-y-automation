@@ -10,7 +10,8 @@ for r in rails:
                    fr_w=to_wall(fr3), bk_w=to_wall(bk3), an_w=to_wall(an)))
 rz0 = np.array([R_["fr"][:, 2].min() for R_ in RL]); rz1 = np.array([R_["fr"][:, 2].max() for R_ in RL])
 
-def rc(*c): return tuple(v*RAIL_K for v in c)                  # rail colour, dimmed by the theme
+def rc(*c):                                                     # rail colour, dimmed by the theme (tinted on aqua)
+    return tuple(min(255.0, v*RAIL_K*k) for v, k in zip(c, (0.62, 1.14, 1.16) if AQUA else (1.0, 1.0, 1.0)))
 
 def neon(frame, p, th):                                 # light strip: blue body, cyan and yellow-green lines along its top
     up = np.array([0.0, th*0.24])

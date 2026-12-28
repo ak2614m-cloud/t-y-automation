@@ -126,6 +126,7 @@ def render_frame(fi):
     layer_props(F, frame)
     if TRAIL: layer_trail(F, frame)
     layer_rails_back(F, frame)
+    if AQUA: layer_arcs(F, frame)
     layer_blocks_and_ball(F, frame)
     if DUST: layer_dust(F, frame)
     if DUST: layer_impact_rings(F, frame)
