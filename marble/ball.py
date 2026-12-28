@@ -28,11 +28,11 @@ _brng = np.random.default_rng(7)
 BUB_V = _brng.normal(size=(9, 3)); BUB_V /= np.linalg.norm(BUB_V, axis=1, keepdims=True)
 BUB_C = np.cos(_brng.uniform(0.05, 0.13, 9))            # cosine of each bubble's angular radius
 SHEEN = np.exp(-((BXI + 0.30)/0.42)**2 - ((BYI - 0.42)/0.26)**2)*75          # swirl/rainbow: broad soft window reflection
-# Curved studio softbox window reflection + opposite-side caustic glint for glass_swirl marbles
-_wx_g, _wy_g = (BXI + 0.34)/0.28, (BYI - 0.38 - 0.28*(BXI + 0.34))/0.17
-GS_WIN = np.clip((1.0 - np.hypot(_wx_g, _wy_g))/0.35, 0, 1)*185.0 + np.exp(-((BXI + 0.38)/0.14)**2 - ((BYI - 0.42)/0.10)**2)*125.0
+# Crisp, restrained studio softbox reflection + opposite-side caustic glint for jewel-toned glass_swirl marbles
+_wx_g, _wy_g = (BXI + 0.34)/0.22, (BYI - 0.38 - 0.28*(BXI + 0.34))/0.13
+GS_WIN = np.clip((1.0 - np.hypot(_wx_g, _wy_g))/0.35, 0, 1)*115.0 + np.exp(-((BXI + 0.36)/0.10)**2 - ((BYI - 0.40)/0.075)**2)*85.0
 GS_EDGE = 1.0 - bzv
-GS_CAUST = np.exp(-((np.hypot(BXI, BYI) - 0.70)/0.15)**2)*np.clip(0.58*BXI - 0.72*BYI, 0, 1)**1.5*195.0
+GS_CAUST = np.exp(-((np.hypot(BXI, BYI) - 0.72)/0.12)**2)*np.clip(0.58*BXI - 0.72*BYI, 0, 1)**1.8*135.0
 SW_K = ((0.45 + 0.75*bdiff)*(1 - 0.30*(1 - bzv)**3))[:, None]; SW_ADD = badd*1.3   # their light and shade (fixed: the light does not turn)
 SWIRLS = [SWIRL] + ([np.array(BALL2_COLS, np.float64)] if BALL2_COLS else [])   # one colour set per ball
 SPR0 = np.zeros((bn, bn, 4), np.float32); SPR0[..., 3] = balpha
@@ -45,7 +45,7 @@ def draw_ball(frame, fi, B, C, f_, r_, u_, zB, Rb, squash, SWIRL=SWIRL, alpha_sc
     if offset_px is not None:
         bxs += float(offset_px[0]); bys += float(offset_px[1])
     q = NV @ (np.stack([r_, u_, -f_], 0) @ Rb)
-    if BALL_STYLE == "glass_swirl":                     # translucent refractive glass marble with flowing internal ribbons + window softbox + opposite caustic
+    if BALL_STYLE == "glass_swirl":                     # deep jewel-toned glass marble with flowing internal ribbons + crisp softbox + opposite caustic
         p = q*2.0
         p = p + 0.42*np.sin(2.0*p[:, [1, 2, 0]] + 1.5)
         p = p + 0.25*np.sin(3.8*p[:, [2, 0, 1]] + 0.4)
@@ -57,14 +57,14 @@ def draw_ball(frame, fi, B, C, f_, r_, u_, zB, Rb, squash, SWIRL=SWIRL, alpha_sc
         t = (0.95*p[:, 1] + 0.65*p[:, 0] + 0.45*np.sin(1.8*p[:, 2]))*1.9 % len(SWIRL)
         i0 = t.astype(int); fr_ = t - i0; fr_ = fr_*fr_*(3.0 - 2.0*fr_)
         rib_col = SWIRL[i0]*(1 - fr_)[:, None] + SWIRL[(i0 + 1) % len(SWIRL)]*fr_[:, None]
-        dom = SWIRL.mean(axis=0)                        # dominant glass tint (cool blue or warm amber)
-        body = (dom*0.62 + np.array([228.0, 236.0, 246.0])*0.38)*((0.80 + 0.22*bdiff)*(1.0 - 0.52*GS_EDGE**2.2))[:, None]
-        lit_rib = rib_col*((0.58 + 0.62*bdiff)*(1.0 - 0.28*GS_EDGE**2.5))[:, None]
-        add = GS_WIN + sp_**210*360.0 + sp_**24*82.0 + 48.0*GS_EDGE**2.2*np.clip(0.6*BYI - 0.5*BXI, 0, 1)
-        caust = GS_CAUST[:, None]*(0.45 + 0.55*(dom/np.maximum(dom.max(), 1.0)))
-        alpha = np.maximum(0.42 + 0.52*GS_EDGE**1.35, 0.90*rib_m)
+        dom = SWIRL.mean(axis=0)                        # dominant glass tint (deep sapphire blue or rich amber orange)
+        body = (dom*0.86 + np.array([218.0, 226.0, 238.0])*0.14)*((0.72 + 0.24*bdiff)*(1.0 - 0.68*GS_EDGE**2.0))[:, None]
+        lit_rib = rib_col*((0.54 + 0.60*bdiff)*(1.0 - 0.36*GS_EDGE**2.2))[:, None]
+        add = GS_WIN + sp_**260*250.0 + sp_**28*42.0 + 28.0*GS_EDGE**2.4*np.clip(0.6*BYI - 0.5*BXI, 0, 1)
+        caust = GS_CAUST[:, None]*(0.30 + 0.70*(dom/np.maximum(dom.max(), 1.0)))
+        alpha = np.maximum(0.58 + 0.40*GS_EDGE**1.25, 0.94*rib_m)
         rgbv = body*(1 - rib_m)[:, None] + lit_rib*rib_m[:, None] + add[:, None] + caust
-        SPRf[ins, 3] = np.clip(alpha + (add + GS_CAUST*0.5)/255.0, 0, 1)*bal[:, 0]*alpha_scale
+        SPRf[ins, 3] = np.clip(alpha + (add + GS_CAUST*0.35)/255.0, 0, 1)*bal[:, 0]*alpha_scale
         SPRf[ins, :3] = np.clip(rgbv, 0, 255)*bal*alpha_scale
     elif BALL_STYLE == "glass":                                      # glossy glass marble with a twisted coloured ribbon inside
         ax = (np.stack([r_, u_, -f_], 0) @ Rb)[:, 1]; ln = float(np.hypot(ax[0], ax[1])); dx, dy = ax[0]/(ln + 1e-9), ax[1]/(ln + 1e-9)

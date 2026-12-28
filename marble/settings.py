@@ -164,13 +164,13 @@ THEMES["pastel_glass"] = {**THEMES["pastel"], **dict( # slate plaster wall, past
     BG_BASE=122.0, BG_SPOT=18.0, BG_TINT=(0.94, 1.03, 1.11), SPOT_SIG=460.0,
     BG_CYCLE=None, BG_DIAG=0.22,
     SPILL_SIG=(48.0, 48.0), SPILL_UP=0.0, SPILL_GAIN=0.0, GLOW_HOLD=0.0, BLOOM=(7.0, 0.0, 70),
-    SHADOW_K=0.40, SHADOW_SOFT=3.2, SUN=(0.56, 0.62, -0.55), WALL_Y=0.34, ROD_COL=(136, 142, 152),
+    SHADOW_K=0.40, SHADOW_SOFT=2.8, SUN=(0.56, 0.62, -0.55), WALL_Y=0.26, ROD_COL=(118, 124, 134),
     ARMS=False, RAIL_K=1.0, RAIL_STYLE="wire", RAIL_DIP=0.055,
     INSTRUMENTS=False, DUST=False, TRAIL=False, SHADOW_STREAK=False,
     HIT_FX="caustic", BALL_BLUR=True, TURNTABLE_PROPS=True, NO_DECOR=True, WM_EMBOSS_DARK=True,
     BALL_STYLE="glass_swirl", GLOW_COLS=None,
-    SWIRL_COLS=[(26, 78, 228), (38, 186, 240), (146, 72, 232), (22, 128, 238), (224, 242, 255), (96, 52, 206)],
-    BALL2_COLS=[(242, 108, 20), (255, 178, 36), (218, 68, 18), (255, 226, 118), (236, 138, 24), (252, 198, 64)],
+    SWIRL_COLS=[(18, 56, 206), (22, 142, 226), (118, 44, 212), (14, 92, 214), (164, 206, 252), (68, 32, 186)],
+    BALL2_COLS=[(226, 82, 10), (244, 146, 18), (192, 48, 8), (248, 192, 56), (214, 108, 12), (242, 162, 28)],
     BLOCK_ORDER=("xylo", "metalplate"))}
 # shape: None = classic box | disc | rect | hex | chamfer | round | bar_round | tube (cylinder pointing out of the wall: L = diameter, D = length).  L, D = length, depth in metres (omit = random plank size).
 # thick = thickness x plank.  lit: what lights up on a hit (rim | top | both | panel | ring | chrome | tube | pastel | metalplate).  detail: grille | panel | dots | speaker | keys | rivets.
@@ -208,13 +208,13 @@ BLOCKS = {
                     body=((204, 36, 40), (150, 26, 30)),
                     bodies=[((204, 36, 40), (150, 26, 30)), ((232, 188, 28), (176, 138, 18)), ((36, 78, 196), (26, 52, 140))],
                     cols=[(255, 96, 84), (255, 232, 96), (96, 150, 255)]),
-    "xylo":    dict(shape="bar_round", L=0.52, D=0.25, thick=0.95, lit="pastel", detail=("dots",),  # satin-matte pastel xylophone bar (stays pastel before and after hit)
+    "xylo":    dict(shape="bar_round", L=0.46, D=0.24, thick=0.95, lit="pastel", detail=("dots",),  # satin-matte pastel xylophone bar (stays pastel before and after hit)
                     body=((242, 112, 112), (198, 78, 82)),
                     bodies=[((242, 112, 112), (198, 78, 82)), ((246, 168, 194), (206, 126, 152)),
                             ((184, 158, 228), (140, 116, 186)), ((222, 232, 114), (178, 188, 78)),
                             ((132, 208, 230), (92, 164, 188)), ((140, 222, 176), (98, 178, 134))],
                     cols=[(82, 178, 255), (104, 204, 255), (156, 138, 255)]),
-    "metalplate": dict(shape="rect", L=0.54, D=0.26, thick=1.15, lit="metalplate", detail=("rivets",),  # brushed dark gunmetal plate with mirror-chrome front bevel & rivets
+    "metalplate": dict(shape="rect", L=0.48, D=0.24, thick=1.15, lit="metalplate", detail=("rivets",),  # brushed dark gunmetal plate with satin-chrome bevel & rivets
                     body=((82, 88, 98), (44, 48, 56)),
                     cols=[(255, 142, 38), (255, 176, 58), (240, 108, 24)]),
     "drum":    dict(shape="disc", L=0.44, D=0.44, thick=2.4, lit="top",               # drum head
