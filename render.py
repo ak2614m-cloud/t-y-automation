@@ -20,7 +20,7 @@ _pitch_use = {}
 _hit_audio = []
 for _i, _pk in enumerate(planks):
     _t = float(_pk["t"])
-    if not 0.0 <= _t < DUR: continue
+    if not 0.0 <= _t < DUR or not _pk.get("audible", True): continue   # silent filler blocks add no note
     _midi = None
     if PITCH_EVENTS:
         _ei = int(np.argmin([abs(_t - _e[0]) for _e in PITCH_EVENTS]))
