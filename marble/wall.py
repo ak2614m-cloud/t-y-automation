@@ -41,7 +41,7 @@ elif _name:                                             # the handle, embossed i
         tex = _txt(_name, 80, (28, 34, 42, 95), 34, 4, 5).filter(ImageFilter.GaussianBlur(4))
         for k in range(3, 0, -1):
             tex = Image.alpha_composite(tex, _txt(_name, 80, (50, 56, 66, 220), 34, k, int(round(k*1.1))))
-        DECOR.append(_entry(Image.alpha_composite(tex, _txt(_name, 80, (76, 84, 96, 255), 34)), wm_width*0.30, 0.45))
+        DECOR.append(_entry(Image.alpha_composite(tex, _txt(_name, 80, (76, 84, 96, 255), 34)), wm_width*0.30, 0.75))
     else:
         tex = _txt(_name, 80, (8, 9, 14, 150), 30, 0, 8).filter(ImageFilter.GaussianBlur(6))
         for k in range(4, 0, -1): tex = Image.alpha_composite(tex, _txt(_name, 80, (52, 55, 70, 255), 30, k, int(round(k*1.5))))
