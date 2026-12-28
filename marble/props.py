@@ -162,52 +162,78 @@ def _init_turntable_sprites():
         fn = _make_robot_sprite if kind == "robot" else _make_gramophone_sprite
         _SPRITE_CACHE[kind] = [fn(float(a)) for a in _YAW_ANGLES]
 
+def _prop_fits_screen(_px, _py, _pz, _fh):
+    """Check projected left/right bounds across frames where the prop sits in view so it is never cut off at the side edge."""
+    _near = np.nonzero(np.abs(fz_ - _pz) <= 1.6)[0]
+    if not len(_near): return True
+    _sample = _near[::max(1, len(_near)//5)]
+    _pts = np.array([
+        [_px - SHELF_R - 0.05, _py, _pz],
+        [_px + SHELF_R + 0.05, _py, _pz],
+        [_px - 0.22, _py, _pz + _fh],
+        [_px + 0.22, _py, _pz + _fh],
+    ], np.float64)
+    for _fi in _sample:
+        _r, _u = cam_axes(fwd[_fi], roll[_fi])
+        _pq, _pzq = proj(_pts, cam[_fi], fwd[_fi], _r, _u)
+        if (_pzq <= 0.6).any(): return False
+        if float(_pq[:, 0].min()) < 18.0 or float(_pq[:, 0].max()) > W - 18.0: return False
+    return True
+
 if TURNTABLE_PROPS:
     _init_turntable_sprites()
-    _ob = np.vstack([b[0][:, [0, 2]] for b in BALLS] + [pc[:, [0, 2]]] + [r["pts"][:, [0, 2]] for r in rails])
-    _z_top = float(CTR[:, 2].max()) - 0.8
-    _z_bot = float(CTR[:, 2].min()) + 0.8
-    _z_step = max(4.2, (_z_top - _z_bot)/max(2.0, min(6.0, round((_z_top - _z_bot)/4.8))))
-    _zs = list(np.arange(_z_top, _z_bot - 0.1, -_z_step))
-    if not _zs: _zs = [float(CTR[len(CTR)//2, 2])]
-    _dx_cands = (1.28, 1.48, 1.70) if TWO else (0.84, 0.96, 1.08, 1.20)
-    _clr_cands = (0.85, 0.62) if TWO else (0.74, 0.56)
+    _ob_list = [b[0][:, [0, 2]] for b in BALLS] + [pc[:, [0, 2]]] + [r["pts"][:, [0, 2]] for r in rails]
+    _ob = np.vstack(_ob_list)
+    _z_top = float(CTR[:, 2].max()) - 2.0
+    _z_bot = float(CTR[:, 2].min()) + 1.2
     _placed = []
-    for _j, _zt in enumerate(_zs):
-        _kind = "robot" if _j % 2 == 0 else "gramophone"
-        _side = 1.0 if _kind == "robot" else -1.0
-        _k = int(np.argmin(np.abs(CTR[:, 2] - _zt)))
-        _cx0, _cz0 = float(fx_[_k]), float(CTR[_k, 2])   # anchor relative to camera X so shelves stay inside the frame
-        _dz_cands = (0.65, 0.95, 0.35, -0.25) if _side > 0 else (-0.65, -0.95, -0.35, 0.25)
-        _found = None
-        for _min_clr in _clr_cands:
-            for _dz in _dz_cands:
-                for _dx in _dx_cands:
-                    _px = _cx0 + _side*_dx; _pz = _cz0 + _dz
-                    if np.hypot(_ob[:, 0] - _px, _ob[:, 1] - _pz).min() < _min_clr: continue
-                    if any(np.hypot(_px - qx, _pz - qz) < 1.6 for qx, qz in _placed): continue
-                    _found = (_px, _pz); break
+    if _z_top > _z_bot:
+        _z_step = max(4.4, (_z_top - _z_bot)/max(2.0, min(6.0, round((_z_top - _z_bot)/5.0))))
+        _zs = list(np.arange(_z_top, _z_bot - 0.1, -_z_step))
+        _dx_cands = (1.16, 1.26, 1.36, 1.46) if TWO else (0.86, 0.98, 1.10, 1.22)
+        _clr_cands = (0.72, 0.58) if TWO else (0.74, 0.58)
+        for _j, _zt in enumerate(_zs):
+            _kind = "robot" if _j % 2 == 0 else "gramophone"
+            _side = 1.0 if _kind == "robot" else -1.0
+            _k = int(np.argmin(np.abs(CTR[:, 2] - _zt)))
+            _cx0, _cz0 = float(fx_[_k]), float(CTR[_k, 2])
+            _dz_cands = (0.45, 0.80, 0.10, -0.35) if _side > 0 else (-0.45, -0.80, -0.10, 0.35)
+            _py = WALL_Y - SHELF_R - 0.06
+            _fh = _FIG_H[_kind]
+            _found = None
+            for _min_clr in _clr_cands:
+                for _dz in _dz_cands:
+                    _pz = _cz0 + _dz
+                    # In dual-ball mode, require props to stay strictly outside both lanes' horizontal envelope
+                    _band = _ob[np.abs(_ob[:, 1] - _pz) <= 1.5]
+                    _outer_x = float(np.abs(_band[:, 0]).max()) if (TWO and len(_band)) else 0.0
+                    for _dx in _dx_cands:
+                        _px = _cx0 + _side*_dx
+                        if TWO and abs(_px) < _outer_x + SHELF_R + 0.16: continue
+                        if np.hypot(_ob[:, 0] - _px, _ob[:, 1] - _pz).min() < _min_clr: continue
+                        if any(np.hypot(_px - qx, _pz - qz) < 1.8 for qx, qz in _placed): continue
+                        if not _prop_fits_screen(_px, _py, _pz, _fh): continue
+                        _found = (_px, _pz); break
+                    if _found: break
                 if _found: break
-            if _found: break
-        if _found is None: continue
-        _px, _pz = _found; _placed.append((_px, _pz))
-        _c = np.array([_px, WALL_Y - SHELF_R - 0.08, _pz], np.float64)
-        _fh = _FIG_H[_kind]
-        _ring_w = np.vstack([
-            _c + np.array([0.0, 0.0, -0.05]) + SHELF_R*(np.cos(ang)[:, None]*np.array([1, 0, 0]) + np.sin(ang)[:, None]*np.array([0, 1, 0])),
-            _c + np.array([0.0, 0.0, 0.03]) + SHELF_R*(np.cos(ang)[:, None]*np.array([1, 0, 0]) + np.sin(ang)[:, None]*np.array([0, 1, 0])),
-            np.array([[_c[0] - 0.14, _c[1], _c[2] + 0.04], [_c[0] + 0.14, _c[1], _c[2] + 0.04],
-                      [_c[0] - 0.13, _c[1], _c[2] + _fh], [_c[0] + 0.13, _c[1], _c[2] + _fh]]),
-        ])
-        _t_arc = np.linspace(0.0, np.pi/2, 7)
-        _arm = np.vstack([
-            [[_c[0], WALL_Y, _c[2] - _BRACKET_DROP]],
-            np.stack([np.full(7, _c[0]), _c[1] + _ELBOW_R*(1.0 - np.sin(_t_arc)), _c[2] - _BRACKET_DROP + _ELBOW_R*(1.0 - np.cos(_t_arc))], 1),
-            [[_c[0], _c[1], _c[2] - 0.04]],
-        ])
-        PROP_L.append(dict(kind="turntable", fig=_kind, c=_c, arm=_arm, arm_w=to_wall(_arm),
-                           flange=np.array([_c[0], WALL_Y, _c[2] - _BRACKET_DROP]),
-                           phase=_j*1.7, wall=to_wall(_ring_w)))
+            if _found is None: continue
+            _px, _pz = _found; _placed.append((_px, _pz))
+            _c = np.array([_px, _py, _pz], np.float64)
+            _ring_w = np.vstack([
+                _c + np.array([0.0, 0.0, -0.05]) + SHELF_R*(np.cos(ang)[:, None]*np.array([1, 0, 0]) + np.sin(ang)[:, None]*np.array([0, 1, 0])),
+                _c + np.array([0.0, 0.0, 0.03]) + SHELF_R*(np.cos(ang)[:, None]*np.array([1, 0, 0]) + np.sin(ang)[:, None]*np.array([0, 1, 0])),
+                np.array([[_c[0] - 0.14, _c[1], _c[2] + 0.04], [_c[0] + 0.14, _c[1], _c[2] + 0.04],
+                          [_c[0] - 0.13, _c[1], _c[2] + _fh], [_c[0] + 0.13, _c[1], _c[2] + _fh]]),
+            ])
+            _t_arc = np.linspace(0.0, np.pi/2, 7)
+            _arm = np.vstack([
+                [[_c[0], WALL_Y, _c[2] - _BRACKET_DROP]],
+                np.stack([np.full(7, _c[0]), _c[1] + _ELBOW_R*(1.0 - np.sin(_t_arc)), _c[2] - _BRACKET_DROP + _ELBOW_R*(1.0 - np.cos(_t_arc))], 1),
+                [[_c[0], _c[1], _c[2] - 0.04]],
+            ])
+            PROP_L.append(dict(kind="turntable", fig=_kind, c=_c, arm=_arm, arm_w=to_wall(_arm),
+                               flange=np.array([_c[0], WALL_Y, _c[2] - _BRACKET_DROP]),
+                               phase=_j*1.7, wall=to_wall(_ring_w)))
     if LOOP_D is not None:
         PROP_L += [dict(p, c=p["c"] + s*LOOP_D, arm=p["arm"] + s*LOOP_D, arm_w=p["arm_w"] + s*LOOP_D,
                         flange=p["flange"] + s*LOOP_D, wall=p["wall"] + s*LOOP_D)
@@ -223,7 +249,7 @@ elif PROPS:
                 _all = np.vstack([_c + SIGNS*SPK_H, _cs + SIGNS*SHELF_H])
                 PROP_L.append(dict(kind="speaker", c=_c, cs=_cs, col=f3(*PROP_COLS[_j % len(PROP_COLS)]), wall=to_wall(_all)))
                 break
-    if LOOP_D is not None:                                  # looped: the props repeat one loop higher and lower
+    if LOOP_D is not None:
         PROP_L += [dict(p, c=p["c"] + s*LOOP_D, cs=p["cs"] + s*LOOP_D, wall=p["wall"] + s*LOOP_D) for s in (-1, 1) for p in PROP_L]
 
 def _draw_cylinder_layer(frame, F, c, r, z0, z1, c_side_hi, c_side_lo, c_top_hi, c_top_lo):
@@ -255,33 +281,30 @@ def _composite_rgba(frame, rgba, cx, by, target_h):
     x1 = x0 + tw; y1 = y0 + th
     dx0 = max(0, x0); dy0 = max(0, y0); dx1 = min(W, x1); dy1 = min(H, y1)
     if dx1 <= dx0 or dy1 <= dy0: return
-    sub = spr[dy0 - y0:dy1 - y0, dx0 - x0:dx1 - x0].astype(np.float32)   # cast only the visible ROI
+    sub = spr[dy0 - y0:dy1 - y0, dx0 - x0:dx1 - x0].astype(np.float32)
     a = sub[..., 3:4]/255.0
     roi = frame[dy0:dy1, dx0:dx1].astype(np.float32)
     frame[dy0:dy1, dx0:dx1] = np.clip(roi*(1.0 - a) + sub[..., :3]*a, 0, 255).astype(np.uint8)
 
 def _draw_turntable_prop(frame, F, p):
     c = p["c"]
-    # 1) Wall flange disc + bent L-shaped chrome bracket
     fq, fz = F.PJ(p["flange"][None])
     if fz[0] > 0.3:
         rr = max(2*SUB, int(FOCAL*0.048/fz[0]*SUB))
         cx_f, cy_f = int(fx(fq[0])[0]), int(fx(fq[0])[1])
         cv2.circle(frame, (cx_f, cy_f), int(rr*1.12), (68, 74, 84), -1, AA, SHIFT)
-        cv2.circle(frame, (cx_f, cy_f), rr, (192, 198, 208), -1, AA, SHIFT)
-        cv2.circle(frame, (cx_f - rr//4, cy_f - rr//4), max(SUB//2, rr//3), (246, 249, 255), -1, AA, SHIFT)
+        cv2.circle(frame, (cx_f, cy_f), rr, (176, 182, 192), -1, AA, SHIFT)
+        cv2.circle(frame, (cx_f - rr//4, cy_f - rr//4), max(SUB//2, rr//3), (228, 232, 240), -1, AA, SHIFT)
     aq, az = F.PJ(p["arm"])
     if az.min() > 0.3:
         bw = max(3, int(round(FOCAL*0.036/max(float(az.mean()), 0.5))))
         cv2.polylines(frame, [fx(aq)], False, (76, 82, 94), bw + 2, AA, SHIFT)
-        cv2.polylines(frame, [fx(aq)], False, (176, 184, 196), bw, AA, SHIFT)
-        cv2.polylines(frame, [fx(aq - np.array([1.0, 1.0])*max(1.0, bw*0.24))], False, (242, 246, 252), max(1, bw//3), AA, SHIFT)
-    # 2) Layered cream-and-gold circular turntable shelf
+        cv2.polylines(frame, [fx(aq)], False, (166, 174, 186), bw, AA, SHIFT)
+        cv2.polylines(frame, [fx(aq - np.array([1.0, 1.0])*max(1.0, bw*0.24))], False, (226, 232, 240), max(1, bw//3), AA, SHIFT)
     _draw_cylinder_layer(frame, F, c, SHELF_R*0.95, -0.048, -0.018, f3(222, 214, 198), f3(168, 158, 142), f3(236, 230, 218), f3(204, 196, 182))
     _draw_cylinder_layer(frame, F, c, SHELF_R*1.03, -0.018, 0.010, f3(224, 186, 102), f3(156, 120, 48), f3(232, 194, 110), f3(186, 148, 70))
     _draw_cylinder_layer(frame, F, c, SHELF_R*0.98, 0.010, 0.030, f3(236, 228, 214), f3(182, 174, 158), f3(242, 236, 224), f3(212, 204, 190))
     _draw_cylinder_layer(frame, F, c, SHELF_R*0.80, 0.030, 0.042, f3(214, 174, 90), f3(154, 118, 46), f3(236, 228, 212), f3(206, 194, 172))
-    # 3) Gently oscillating figurine on top (drop-in PNG or built-in multi-angle procedural sprite)
     yaw_deg = 20.0*float(np.sin(2.0*np.pi*F.t/7.5 + p["phase"]))
     base3 = np.array([c[0], c[1], c[2] + 0.040])
     top3 = base3 + np.array([0.0, 0.0, _FIG_H[p["fig"]]])
@@ -299,7 +322,7 @@ def _draw_turntable_prop(frame, F, p):
         spr = _SPRITE_CACHE[kind][idx]
     _composite_rgba(frame, spr, float(pq[0, 0]), float(pq[0, 1]), fig_px_h)
 
-def draw_box(frame, F, c, hf, col):                     # axis-aligned box, faces shaded by the light
+def draw_box(frame, F, c, hf, col):
     q, _ = F.PJ(c + SIGNS*hf)
     for f in range(6):
         if NRM6[f] @ (F.C - (c + NRM6[f]*hf)) > 0:
