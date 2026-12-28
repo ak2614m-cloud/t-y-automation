@@ -208,13 +208,13 @@ BLOCKS = {
                     body=((204, 36, 40), (150, 26, 30)),
                     bodies=[((204, 36, 40), (150, 26, 30)), ((232, 188, 28), (176, 138, 18)), ((36, 78, 196), (26, 52, 140))],
                     cols=[(255, 96, 84), (255, 232, 96), (96, 150, 255)]),
-    "xylo":    dict(shape="bar_round", L=0.46, D=0.24, thick=0.95, lit="pastel", detail=("dots",),  # satin-matte pastel xylophone bar (stays pastel before and after hit)
+    "xylo":    dict(shape="bar_round", L=0.44, D=0.23, thick=0.95, lit="pastel", detail=("dots",),  # satin-matte pastel xylophone bar (stays pastel before and after hit)
                     body=((242, 112, 112), (198, 78, 82)),
                     bodies=[((242, 112, 112), (198, 78, 82)), ((246, 168, 194), (206, 126, 152)),
                             ((184, 158, 228), (140, 116, 186)), ((222, 232, 114), (178, 188, 78)),
                             ((132, 208, 230), (92, 164, 188)), ((140, 222, 176), (98, 178, 134))],
                     cols=[(82, 178, 255), (104, 204, 255), (156, 138, 255)]),
-    "metalplate": dict(shape="rect", L=0.48, D=0.24, thick=1.15, lit="metalplate", detail=("rivets",),  # brushed dark gunmetal plate with satin-chrome bevel & rivets
+    "metalplate": dict(shape="rect", L=0.46, D=0.23, thick=1.15, lit="metalplate", detail=("rivets",),  # brushed dark gunmetal plate with satin-chrome bevel & rivets
                     body=((82, 88, 98), (44, 48, 56)),
                     cols=[(255, 142, 38), (255, 176, 58), (240, 108, 24)]),
     "drum":    dict(shape="disc", L=0.44, D=0.44, thick=2.4, lit="top",               # drum head

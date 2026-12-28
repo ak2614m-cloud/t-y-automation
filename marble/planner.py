@@ -123,7 +123,7 @@ def apart(pk, obs):
         if 'c' in ob: out.append(clearance(box_pts(ob), pk) - GAPM)   # their box against its box and pins
     return out
 
-def make_plank(Pc, vin, vout, audible, t, k, style, small=False, sc=1.0):
+def make_plank(Pc, vin, vout, audible, t, k, style, small=False, sc=1.0, lat_scale=1.0):
     dv = vout - vin
     n = dv/np.linalg.norm(dv)                           # plank normal = direction of the velocity change
     a = np.cross(Yv, n); a /= np.linalg.norm(a)
@@ -137,7 +137,7 @@ def make_plank(Pc, vin, vout, audible, t, k, style, small=False, sc=1.0):
     L, Dp = L*sc, Dp*sc                                 # sc < 1: modest shrink while staying wider than the ball
     tube = st["shape"] == "tube"                        # L = its diameter, D = its length; the ball lands exactly on the crest
     if tube: Tk = L
-    c = Pc - n*(BALL_R + CONTACT_MARGIN + Tk/2) + a*float(rng.uniform(-0.2, 0.2))*L*(not tube)
+    c = Pc - n*(BALL_R + CONTACT_MARGIN + Tk/2) + a*float(rng.uniform(-0.2, 0.2))*L*lat_scale*(not tube)
     tuck = 0.018 if style in ("xylo", "metalplate") else 0.0
     base = c - n*(Tk/2 + tuck) + b*(Dp/2 - 0.03)
     return dict(c=c, a=a, b=b, n=n, L=L, D=Dp, rgb=rgb, t=t, audible=audible, vn=0.0, style=style, bp=Pc.copy(),
@@ -147,12 +147,13 @@ def make_plank(Pc, vin, vout, audible, t, k, style, small=False, sc=1.0):
 WAVE = 0.035 if RAIL_STYLE == "neon" else 0.0          # depth (m) of the waves in a neon rail
 DIP  = RAIL_DIP if RAIL_STYLE == "wire" else 0.0       # depth (m) of the shallow concave trough in a wire rail
 def make_rail(Ps, vin, sd, tr, compact=False, max_lx=None):
-    s_cap = (0.12, 0.03, 0.11) if compact else (0.30, 0.10, 0.30)
-    s0_base = float(np.clip(s_cap[0]/max(tr, 0.05), s_cap[1], s_cap[2]))*float(rng.uniform(0.85, 1.15))
+    tr = max(0.08, float(tr))
+    s_cap = (0.20, 0.07, 0.24) if compact else (0.30, 0.10, 0.30)
+    s0_base = float(np.clip(s_cap[0]/tr, s_cap[1], s_cap[2]))*float(rng.uniform(0.85, 1.15))
     tau0 = np.array([sd, 0.0, -s0_base]); tau0 /= np.linalg.norm(tau0)
-    v_lo, v_hi = (0.28, 0.58) if compact else (0.9, 2.2)
-    v0_base = float(np.clip(np.dot(vin, tau0), v_lo, v_hi)) # compact dual-ball rails roll calmer and stay shorter
-    dip_base = min(DIP, 0.026) if compact else DIP
+    v_lo, v_hi = (0.34, 0.72) if compact else (0.9, 2.2)
+    v0_base = float(np.clip(np.dot(vin, tau0), v_lo, v_hi)) # compact dual-ball rails roll visibly downward without stretching
+    dip_base = min(DIP, 0.032) if compact else DIP
     def solve(s0_val, v0_val, dip_val):
         s1_val = 0.25*s0_val
         def build(Lx):
@@ -171,8 +172,8 @@ def make_rail(Ps, vin, sd, tr, compact=False, max_lx=None):
             else: hi = mid
         return build(hi)
     xs, zs, v, tc = solve(s0_base, v0_base, dip_base)
-    if compact and max_lx is not None and xs[-1] > max_lx:  # keep longer holds calmly inside the tight lane width
-        for _s, _v, _d in ((0.035, 0.30, 0.014), (0.025, 0.24, 0.006), (0.020, 0.20, 0.0)):
+    if compact and max_lx is not None and xs[-1] > max_lx:  # keep longer holds inside lane width while preserving slope & scoop
+        for _s, _v, _d in ((0.10, 0.30, 0.022), (0.075, 0.24, 0.016), (0.055, 0.20, 0.012), (0.035, 0.18, 0.008), (0.022, 0.16, 0.0)):
             xs, zs, v, tc = solve(_s, min(v0_base, _v), min(dip_base, _d))
             if xs[-1] <= max_lx: break
     pts = np.stack([Ps[0] + sd*xs, np.full_like(xs, Ps[1]), Ps[2] + zs], axis=1)
@@ -195,7 +196,7 @@ N_OVERLAP = [0]                                         # hops whose block or ra
 def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False, lane_box=None):
     """One ball through its notes -> (path segments, blocks, rails, hops that clip).
     lane, xl = the x range the ball keeps to (with lane_box: strictly separated fixed dual lane).
-    lead = the first ball: this ball stays clear of its blocks and near its height.
+    lead = the first ball: this ball stays clear of its blocks and tracks its live height.
     zline = (rate m/s, t0, z0): the descent line both balls aim at, so they stay level.
     loop: the path is one period of an endless one - returns D as well."""
     T = [h[0] for h in hits]
@@ -225,6 +226,7 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
         ta, tb = T[i], T[i+1]; gap = tb - ta
         widen = 1.0 + 0.07*min(k, 4)
         sc = 1.0 if k < 60 else 0.88 if k < 90 else 0.82 # never shrink blocks into tiny slivers below ball diameter
+        lat_s = 1.0 if k < 35 else 0.0                  # center blocks under hit point on retries to avoid edge collisions
         style_tilt_ok = styles[i] in ("xylo", "metalplate")
         parts, hard, soft = [], [1.0], [1.0]            # hard = objects overlapping/crossing lanes; soft = tilt/drift preferences
         lob, lch = near_lead(P[2]); obs_ = obs + lob; chunks_ = chunks + lch
@@ -233,10 +235,11 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
         def beside(pts, t0, t1, end):                   # beside the first ball: never touching it; keep tight horizontal/vertical sync
             q = lead_at(np.linspace(t0, t1, len(pts)))
             if lane_box is not None:
-                soft.extend([2.2 - float(np.abs(pts[:, 0] - q[:, 0]).max()), 2.0 - abs(float(end[2] - q[-1, 2]))])
+                soft.extend([2.4 - float(np.abs(pts[:, 0] - q[:, 0]).max()), 1.5 - abs(float(end[2] - q[-1, 2]))])
             else:
                 soft.extend([3.2 - float(np.abs(pts[:, 0] - q[:, 0]).max()), 4.5 - abs(float(end[2] - q[-1, 2]))])
             return [float(np.linalg.norm(pts - q, axis=1).min()) - 0.45]
+        z_tgt = float(lead_at([tb])[0, 2]) if (lead is not None and lane_box is not None) else (zline[2] - zline[0]*(tb - zline[1]) if zline is not None else None)
         if gap < GAP_RAIL:                                              # ---- normal hop ----
             small = gap < 0.25
             pocket = gap < POCKET_GAP and k < 60 and ((i > 0 and ta - T[i-1] < POCKET_GAP) or (i + 2 < len(T) and T[i+2] - tb < POCKET_GAP))
@@ -244,11 +247,11 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
                 lx0, lx1 = lane_box
                 if pocket:                              # tighter calmer zigzag inside fixed lane keeps bars flatter (<= ~40 deg)
                     sd = -side
-                    if P[0] + sd*0.26 < lx0 + 0.24 or P[0] + sd*0.26 > lx1 - 0.24: sd = -sd
+                    if P[0] + sd*0.26 < lx0 + 0.30 or P[0] + sd*0.26 > lx1 - 0.30: sd = -sd
                     step = sd*float(np.clip(rng.uniform(1.0, 1.55)*gap, 0.18, 0.30))*min(widen, 1.15)
                 else:
-                    if P[0] < lx0 + 0.36: sd = 1.0
-                    elif P[0] > lx1 - 0.36: sd = -1.0
+                    if P[0] < lx0 + 0.42: sd = 1.0
+                    elif P[0] > lx1 - 0.42: sd = -1.0
                     else: sd = pref if k % 3 != 2 else -pref
                     step = sd*float(np.clip(rng.uniform(0.75, 1.25)*gap, 0.18 if small else 0.22, 0.42))*min(widen, 1.15)
             elif pocket:                                # fast run: reverse every hop, short step -> a tight zigzag between facing blocks
@@ -258,12 +261,16 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
                 sd = pref if k % 3 != 2 else -pref
                 step = sd*float(np.clip(rng.uniform(*VSIDE)*gap, 0.34 if small else 0.42, 1.5*KV))*widen
             yj = float(np.clip(rng.normal(0, 0.02), -0.04, 0.04))
-            if zline is None: dz = drop_for(gap)
-            else: dz = float(np.clip(P[2] - (zline[2] - zline[0]*(tb - zline[1])), -0.35, min(DROP_MAX, 0.62) if lane_box is not None else DROP_MAX))
+            if z_tgt is None: dz = drop_for(gap)
+            else:
+                dz_lo, dz_hi = (-0.42, min(DROP_MAX, 0.78)) if (lead is not None and lane_box is not None) else (-0.35, min(DROP_MAX, 0.62) if lane_box is not None else DROP_MAX)
+                dz = float(np.clip(P[2] - z_tgt, dz_lo, dz_hi))
             if pocket: dz = max(dz, (0.48 if lane_box is not None else 0.6)*abs(step))
+            if lane_box is not None and k >= 70:        # escape crowded clusters vertically instead of accepting an overlap
+                dz += float(rng.uniform(0.08, 0.36))*min(1.0, (k - 69)/50.0)
             Pn = np.array([P[0] + step, yj, P[2] - dz*float(rng.uniform(0.9, 1.12))])
             vout = (Pn - P - 0.5*G*gap*gap)/gap
-            pk = make_plank(P, vin, vout, hits[i][1], ta, i, styles[i], small, sc)
+            pk = make_plank(P, vin, vout, hits[i][1], ta, i, styles[i], small, sc, lat_scale=lat_s)
             F = fl_pts(P, vout, gap)
             parts.append(clearance(F, pk) - (BALL_R - TOL))
             hard += apart(pk, obs_)                     # blocks, pins and rails never overlap
@@ -283,9 +290,9 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
                 room_r = lane_box[1] - P[0]
                 sd0 = 1.0 if room_r >= room_l else -1.0
                 other_room = room_l if sd0 > 0 else room_r
-                sd = -sd0 if (k % 3 == 2 and other_room >= 0.52) else sd0
-                f_lo, f_hi = min(0.22, 0.24*gap), min(0.34, 0.30*gap)
-                off_x = float(rng.uniform(0.14, 0.22))*min(widen, 1.1)
+                sd = -sd0 if (k % 3 == 2 and other_room >= 0.58) else sd0
+                f_lo, f_hi = min(0.24, 0.25*gap), min(0.36, 0.31*gap)
+                off_x = float(rng.uniform(0.18, 0.26))*min(widen, 1.1)
                 avail_x = (lane_box[1] - (P[0] + sd*off_x)) if sd > 0 else ((P[0] + sd*off_x) - lane_box[0])
                 max_lx = max(0.24, avail_x - 0.06)
             else:
@@ -297,13 +304,14 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
             Ps = np.array([P[0] + sd*off_x, 0.0, P[2] - float(rng.uniform(0.08, 0.14))])
             vout = (Ps - P - 0.5*G*tf1*tf1)/tf1
             is_compact = lane_box is not None
-            if zline is not None:                       # move the rail up or down so the ball lands back on the shared line
+            if z_tgt is not None:                       # move the rail up or down so the ball lands level with z_tgt (live Ball 1 height for Ball 2)
                 rl = make_rail(Ps, vout + G*tf1, sd, gap - tf1 - tf2, compact=is_compact, max_lx=max_lx)
                 drop = Ps[2] - fl_pts(rl['pts'][-1], rl['ve'], max(0.01, tb - (ta + tf1 + rl['tc'][-1])))[-1, 2]
-                Ps[2] = min(P[2] + 0.3, zline[2] - zline[0]*(tb - zline[1]) + drop + float(rng.uniform(-1, 1))*0.10*min(k, 10))
+                extra_r = 0.0 if (not is_compact or k < 70) else -float(rng.uniform(0.08, 0.32))*min(1.0, (k - 69)/50.0)
+                Ps[2] = min(P[2] + 0.3, z_tgt + drop + extra_r + float(rng.uniform(-1, 1))*0.10*min(k, 10))
                 Ps[2] = max(Ps[2], P[2] + 0.3*tf1 - 0.5*g*tf1*tf1)
                 vout = (Ps - P - 0.5*G*tf1*tf1)/tf1
-            pk = make_plank(P, vin, vout, hits[i][1], ta, i, styles[i], sc=sc)   # block before rail
+            pk = make_plank(P, vin, vout, hits[i][1], ta, i, styles[i], sc=sc, lat_scale=lat_s)   # block before rail
             F1 = fl_pts(P, vout, tf1)
             rl = make_rail(Ps, vout + G*tf1, sd, gap - tf1 - tf2, compact=is_compact, max_lx=max_lx)
             t_r0 = ta + tf1; t_r1 = t_r0 + rl['tc'][-1]; tf2 = tb - t_r1
@@ -358,7 +366,7 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
         if best['rail'] is not None:
             rails.append(best['rail']); obs.append(best['rail'])
         segs += best['segs']; chunks += best['chunks']
-        obs, chunks = obs[-16:], chunks[-6:]
+        obs, chunks = obs[-24:], chunks[-10:]           # keep a wider recent window to prevent switchback overlaps
         P, vin, side = best['Pn'], best['vin'], best['sd']
     D = None
     vfin = np.array([-0.4*vin[0], 0.0, 1.0])
@@ -366,15 +374,34 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
         vfin = v0 - np.array([0.0, P[1]/tfall, 0.0])
         D = P + vfin*tfall + 0.5*G*tfall**2 - np.array([lane, 0.0, 0.0])
     fin = None
-    for k in range(40):
-        pk = make_plank(P, vin, vfin, hits[-1][1], T[-1], len(hits) - 1, styles[-1], sc=1.0 if k < 20 else 0.84)
-        chk = apart(pk, obs + near_lead(P[2])[0])
+    obs_fin = obs + near_lead(P[2])[0]
+    n_fin = 40 if loop else 80
+    for k in range(n_fin):
+        if not loop:
+            ctr_x = 0.5*(lane_box[0] + lane_box[1]) if lane_box is not None else lane
+            vx_f = float(np.clip(1.6*(ctr_x - P[0]) + rng.uniform(-0.4, 0.4), -0.9, 0.9))
+            vz_f = float(rng.uniform(1.1, 2.4))
+            vfin_try = np.array([vx_f, 0.0, vz_f])
+        else:
+            vfin_try = vfin
+        pk = make_plank(P, vin, vfin_try, hits[-1][1], T[-1], len(hits) - 1, styles[-1],
+                        sc=1.0 if k < (20 if loop else 40) else 0.84, lat_scale=1.0 if k < 20 else 0.0)
+        chk = apart(pk, obs_fin)
         if lane_box is not None:
             bxs = box_pts(pk)[:, 0]
             chk += [float(bxs.min()) - lane_box[0], lane_box[1] - float(bxs.max())]
-        h = min([1.0] + chk)
-        if fin is None or h > fin[0]: fin = (h, pk)
-        if h >= 0: break
+        h_hard = min([1.0] + chk)
+        if not loop:
+            F_fin = fl_pts(P, vfin_try, 0.45)
+            c_arc = min([clearance(F_fin, pk) - (BALL_R - TOL)] + [clearance(F_fin, ob) - (BALL_R + 0.015) for ob in obs_fin])
+            if not (np.dot(vin, pk['n']) < -0.2 and np.dot(vfin_try, pk['n']) > 0.1): c_arc = min(c_arc, -1.0)
+            score = (min(h_hard, 0), min(c_arc, 0))
+            if fin is None or score > fin[0]: fin = (score, pk, vfin_try)
+            if h_hard >= 0 and c_arc >= 0: break
+        else:
+            score = (h_hard, 0.0)
+            if fin is None or score > fin[0]: fin = (score, pk, vfin_try)
+            if h_hard >= 0: break
     planks.append(fin[1])
     if loop:
         fin[1]['vn'] = float(-np.dot(vin, fin[1]['n']))
@@ -415,13 +442,13 @@ if not TWO:
     ball, omega = eval_path(tf, segs)
     BALLS = [(ball, omega, make_squash(planks))]
     n_real = len(real)
-else:                                                   # fixed tight non-overlapping dual lanes with clean 0.16 m inner divider
+else:                                                   # fixed parallel dual lanes with 0.28 m inner divider and 1.24 m room per lane
     vs = sorted([[o for o in v if 0.0 <= o <= DUR - 0.05] for v in VOICES], key=len, reverse=True)
     side2 = 1.0 if len(VOICES[0]) >= len(VOICES[1]) else -1.0     # low notes left of high notes
-    laneA = -0.66 if side2 > 0 else 0.66
-    laneB = 0.66 if side2 > 0 else -0.66
-    boxA = (-1.24, -0.08) if laneA < 0 else (0.08, 1.24)
-    boxB = (-1.24, -0.08) if laneB < 0 else (0.08, 1.24)
+    laneA = -0.76 if side2 > 0 else 0.76
+    laneB = 0.76 if side2 > 0 else -0.76
+    boxA = (-1.38, -0.14) if laneA < 0 else (0.14, 1.38)
+    boxB = (-1.38, -0.14) if laneB < 0 else (0.14, 1.38)
     max_g2 = max(1.45, GAP_RAIL + 0.65)                 # avoids splitting long ending holds into 3 stacked micro-rails
     hitsA = make_hits(vs[0], max_gap=max_g2); TA = [h[0] for h in hitsA]
     hitsB = make_hits(vs[1], max_gap=max_g2); TB = [h[0] for h in hitsB]
@@ -429,20 +456,20 @@ else:                                                   # fixed tight non-overla
     _gapsB = [drop_for(b - a) for a, b in zip(vs[1][:-1], vs[1][1:]) if b - a < GAP_RAIL]
     _rateA = float(np.mean(_gapsA) if _gapsA else DROP_MIN)*max(1, len(vs[0]))/DUR
     _rateB = float(np.mean(_gapsB) if _gapsB else DROP_MIN)*max(1, len(vs[1]))/DUR
-    rate = 0.85*max(_rateA, _rateB)
+    rate = 0.92*max(_rateA, _rateB)
     ZL = (rate, TA[0], 0.0)
     LOOP_D = None
-    segA, plA, rlA, ncA, _ = plan_path(hitsA, block_styles(TA, " (ball 1)"), laneA, 0.24, zline=ZL, lane_box=boxA)
+    segA, plA, rlA, ncA, _ = plan_path(hitsA, block_styles(TA, " (ball 1)"), laneA, 0.28, zline=ZL, lane_box=boxA)
     tl = np.arange(segA[0]['t0'], TA[-1], 1/120); pl, _ = eval_path(tl, segA)
     lead = dict(t=tl, p=pl, obs=[(pk, pk['c'][2] - 0.5, pk['c'][2] + 0.5) for pk in plA]
                               + [(r, r['pts'][:, 2].min() - 0.3, r['pts'][:, 2].max() + 0.3) for r in rlA])
     lead['lo'] = np.array([lo for _, lo, _ in lead['obs']]); lead['hi'] = np.array([hi for _, _, hi in lead['obs']])
-    segB, plB, rlB, ncB, _ = plan_path(hitsB, block_styles(TB, " (ball 2)", 1), laneB, 0.24, lead, ZL, lane_box=boxB)
+    segB, plB, rlB, ncB, _ = plan_path(hitsB, block_styles(TB, " (ball 2)", 1), laneB, 0.28, lead, ZL, lane_box=boxB)
     planks, rails, n_clip = plA + plB, rlA + rlB, ncA + ncB
     ball, omega = eval_path(tf, segA); ball2, omega2 = eval_path(tf, segB)
     BALLS = [(ball, omega, make_squash(plA)), (ball2, omega2, make_squash(plB))]
     n_real = len(set(vs[0]) | set(vs[1]))
-    CAM_D *= 0.94                                       # closer two-ball base (~3.85 m instead of 4.35-5.33 m)
+    CAM_D *= 0.96                                       # closer two-ball base (~3.94 m)
 squash = BALLS[0][2]
 
 # ---------- 4f2. safety pass: shrink overlapping blocks toward hit point, floored above ball diameter ----------
@@ -565,6 +592,10 @@ def need_scene_x(cx, cz, dist_est):
 
 fx_ = smooth(CTR[:, 0], 0.72*FPS, _ldx)
 fz_ = smooth(CTR[:, 2], 0.52*FPS, _ldz)
+if TWO and planks:                                      # gently bias opening aim down toward first blocks so top wall isn't mostly blank
+    _open_drop = float(CTR[0, 2] - min(p['c'][2] for p in planks[:2]))
+    if _open_drop > 0.15:
+        fz_ = fz_ - min(0.55, 0.65*_open_drop)*np.exp(-tf/0.55)
 _dx_l = r_ax[:, 0] + _alL*fwd[:, 0]; _dx_r = r_ax[:, 0] - _alR*fwd[:, 0]
 _qx = _balls - np.stack([np.zeros_like(fz_), np.zeros_like(fz_), fz_], axis=1)[None] + (fwd*CAM_D)[None]
 _cx_hi = ((_qx*(r_ax + _alL*fwd)[None]).sum(-1) - _mr).min(axis=0)/np.maximum(_dx_l, 1e-3)
@@ -610,8 +641,9 @@ if len(_sx_pts):
         _v = (_pz > 0.8) & (_pq[:, 1] >= -10) & (_pq[:, 1] <= H + 10)
         if _v.any():
             _s_edge = min(_s_edge, float(np.minimum(_pq[_v, 0], W - _pq[_v, 0]).min()))
-print(f"Camera: balls >= {_edge:.0f} px from edge, blocks/rails >= {_s_edge:.0f} px from side edges; distance {_z.min():.1f}-{_z.max():.1f} m" if _in >= 0
-      else f"WARNING: a ball still gets within {-_in:.0f} px of leaving the frame")
+_max_dz_msg = f", max |dz| {float(np.abs(ball[:, 2] - ball2[:, 2]).max()):.2f} m" if TWO else ""
+print(f"Camera: balls >= {_edge:.0f} px from edge, blocks/rails >= {_s_edge:.0f} px from side edges; distance {_z.min():.1f}-{_z.max():.1f} m{_max_dz_msg}" if _in >= 0
+      else f"WARNING: a ball still gets within {-_in:.0f} px of leaving the frame{_max_dz_msg}")
 
 # ---------- 4h. watermark positions on the wall ----------
 wm_width = 0.70*W/FOCAL*(CAM_D + WALL_Y)
