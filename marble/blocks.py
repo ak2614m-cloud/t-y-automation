@@ -313,10 +313,53 @@ def draw_tube(frame, F, gi, lit, fl):
     al = mask[..., None].astype(np.float32)/255.0; roi = frame[y0:y1, x0:x1]
     roi[:] = (ins*al + roi*(1 - al)).astype(np.uint8)
 
+def draw_aqua(frame, F, gi, lit, fl):
+    """Aqua glass bar or puck: the wall and standoffs show through, edges catch the light, it flares when hit."""
+    m = MESH[gi]; K = len(m["top"])
+    q, _ = F.PJ(np.vstack([m["top"], m["bot"]])); qt, qb = q[:K], q[K:]
+    pad = int(34*S) + 2
+    x0, y0 = np.maximum(np.floor(q.min(0)).astype(int) - pad, 0); x1, y1 = np.minimum(np.ceil(q.max(0)).astype(int) + pad, (W, H))
+    if x1 - x0 < 4 or y1 - y0 < 4: return
+    o = np.array([x0, y0]); roi = frame[y0:y1, x0:x1]
+    since = F.t - hit_t[gi]
+    hot = float(np.exp(-5.0*since)) if lit and aud[gi] and since >= 0 else 0.0
+    hull = cv2.convexHull(q.astype(np.float32)).reshape(-1, 2)
+    halo = np.zeros(roi.shape[:2], np.uint8); cv2.fillConvexPoly(halo, fx(hull - o), 255, AA, SHIFT)
+    halo = cv2.GaussianBlur(halo, (0, 0), max(1.0, 11.0*S)).astype(np.float32)/255.0
+    roi[:] = np.clip(roi + halo[..., None]*f3(20, 150, 170)*(0.34 + 0.55*hot), 0, 255).astype(np.uint8)
+    b1, b2 = f3(*m["st"]["body"][0]), f3(*m["st"]["body"][1])
+    def glass(poly_q, col, alpha):
+        lay = roi.copy(); cv2.fillConvexPoly(lay, fx(poly_q - o), tup(np.clip(col, 0, 255)), AA, SHIFT)
+        cv2.addWeighted(lay, alpha, roi, 1.0 - alpha, 0, dst=roi)
+    glass(qb, b2, 0.34)
+    for j in np.nonzero(np.einsum('kj,kj->k', m["sn"], F.C - m["sc"]) > 0)[0]:
+        j2 = (j + 1) % K; sh = 0.70 + 0.55*max(0.0, float(m["sn"][j] @ KEY))
+        glass(np.array([qt[j], qt[j2], qb[j2], qb[j]]), b1*sh*(0.8 + 0.4*hot) + 90*hot, 0.60)
+    edge = tup(np.minimum(255, f3(168, 250, 255) + 60*hot))
+    th = max(1, int(round(1.8*S)))
+    if top_visible(F, gi):
+        glass(qt, b1 + 110*hot, 0.46 + 0.30*hot)
+        inner = F.PJ(top_pts(gi, m["uv"]*0.80))[0]
+        glass(inner, b1*1.12 + 60 + 100*hot, 0.20)
+        shine = F.PJ(top_pts(gi, [(-0.78, 0.30), (0.55, 0.30), (0.40, 0.62), (-0.70, 0.62)]))[0]
+        glass(shine, f3(230, 255, 255), 0.22)
+        cv2.polylines(roi, [fx(inner - o)], True, tup(np.minimum(255, b1 + 25)), 1, AA, SHIFT)
+        cv2.polylines(roi, [fx(qt - o)], True, edge, th, AA, SHIFT)
+        caps = ((-0.66, 0.0), (0.66, 0.0)) if m["st"]["shape"] != "disc" else ((0.0, 0.0),)
+        for u, v in caps:                                 # chrome bolt caps (a soft centre boss on a puck)
+            ctr = top_pts(gi, [(u, v)])[0]; R = 0.22*half[gi, 1] if len(caps) == 2 else 0.16*half[gi, 0]
+            for k, col in ((1.25, (30, 66, 78)), (1.0, (150, 196, 208)), (0.45, (232, 250, 255))):
+                ring = ctr + R*k*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi])
+                cv2.fillConvexPoly(roi, fx(F.PJ(ring)[0] - o), col, AA, SHIFT)
+    cv2.polylines(roi, [fx(qb - o)], True, tup(np.minimum(255, b1 + 10)), 1, AA, SHIFT)
+    for j in np.nonzero(np.einsum('kj,kj->k', m["sn"], F.C - m["sc"]) > 0)[0][::1 if K < 12 else 6]:
+        cv2.polylines(roi, [fx(np.array([qt[j], qb[j]]) - o)], False, edge, 1, AA, SHIFT)
+
 def draw_block(frame, F, gi, lit, fl):
     """One block of a BLOCKS family: shaded sides, top face, then whatever lights up when it is hit."""
     m = MESH[gi]; st = m["st"]; K = len(m["top"])
     if st["shape"] == "tube": return draw_tube(frame, F, gi, lit, fl)
+    if st["lit"] == "aqua": return draw_aqua(frame, F, gi, lit, fl)
     if st["lit"] == "pastel": return draw_pastel_bar(frame, F, gi, lit, fl)
     if st["lit"] == "metalplate": return draw_metal_plate(frame, F, gi, lit, fl)
     q, _ = F.PJ(np.vstack([m["top"], m["bot"]])); qt, qb = q[:K], q[K:]
@@ -368,6 +411,7 @@ if ARMS:                                                # one bent arm per block
     ARM = np.stack([_bc, _el, _ft], axis=1); ARM_W = to_wall(ARM)
 
 PIN_W, PIN_FOOT = (0.009, 0.020) if (RAIL_STYLE == "wire" and HIT_FX == "caustic") else ((0.009, 0.016) if RAIL_STYLE == "wire" else (0.018, 0.03))
+if AQUA: PIN_W, PIN_FOOT = 0.062, 0.066              # chunky polished standoffs
 def layer_rods(F, frame):
     """The pins that hold each block to the wall, with their chrome feet/anchor discs."""
     sel = F.sel
@@ -389,7 +433,11 @@ def layer_rods(F, frame):
         for a in range(len(kr)):
             for j in (0, 1):
                 cx, cy, rr = int(QF[a, j, 0]), int(QF[a, j, 1]), max(SUB, int(RF[a, j]))
-                if HIT_FX == "caustic":
+                if AQUA:
+                    for k, col in ((1.18, (6, 26, 34)), (1.0, (104, 150, 164)), (0.66, (34, 62, 74))):
+                        cv2.circle(frame, (cx, cy), int(rr*k), col, -1, AA, SHIFT)
+                    cv2.circle(frame, (cx - rr//3, cy - rr//3), max(SUB//2, rr//5), (190, 240, 246), -1, AA, SHIFT)
+                elif HIT_FX == "caustic":
                     cv2.circle(frame, (cx, cy), int(rr*1.12), (64, 70, 78), -1, AA, SHIFT)
                     cv2.circle(frame, (cx, cy), rr, (162, 168, 178), -1, AA, SHIFT)
                     cv2.circle(frame, (cx - rr//4, cy - rr//4), max(SUB//2, rr//3), (218, 224, 232), -1, AA, SHIFT)
@@ -397,6 +445,12 @@ def layer_rods(F, frame):
                     cv2.circle(frame, (cx, cy), rr, (150, 154, 168), -1, AA, SHIFT)
         raw_seg = np.stack([F2[kr], A2[kr]], axis=2).reshape(-1, 2, 2)
         pw = max(1, int(round(FOCAL*PIN_W/F.zB)))
-        cv2.polylines(frame, list(fx(raw_seg)), False, ROD_COL, pw, AA, SHIFT)
+        cv2.polylines(frame, list(fx(raw_seg)), False, (40, 68, 80) if AQUA else ROD_COL, pw, AA, SHIFT)
+        if AQUA:                                          # bright stripe along the chrome, and a capped end
+            cv2.polylines(frame, list(fx(raw_seg - np.array([0.0, pw*0.22]))), False, (146, 208, 220), max(1, pw//3), AA, SHIFT)
+            for x, y in fx(A2[kr].reshape(-1, 2)):
+                cv2.circle(frame, (int(x), int(y)), int(pw*0.62*SUB), (18, 36, 46), -1, AA, SHIFT)
+                cv2.circle(frame, (int(x), int(y)), int(pw*0.44*SUB), (86, 132, 148), -1, AA, SHIFT)
+            return
         if HIT_FX == "caustic":
             cv2.polylines(frame, list(fx(raw_seg - np.array([0.0, 1.0]))), False, (186, 192, 202), max(1, pw//2), AA, SHIFT)

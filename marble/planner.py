@@ -75,6 +75,8 @@ def block_styles(T, who="", shift=0):
         if TWO:
             return [BLOCK_ORDER[shift % 2]]*len(T)
         return ["metalplate" if (i // 4) % 3 == 2 else "xylo" for i in range(len(T))]
+    if BLOCK_ORDER == ("aglass", "apuck"):              # mostly bars, every third hit a puck
+        return ["apuck" if (i + shift) % 3 == 2 else "aglass" for i in range(len(T))]
     if len(BLOCK_ORDER) > 1:
         st = [BLOCK_ORDER[(sec_lab[int(np.searchsorted(sec_t, t, side='right'))] + shift) % len(BLOCK_ORDER)] for t in T]
     else:
@@ -402,7 +404,7 @@ if not TWO:
     ball, omega = eval_path(tf, segs)
     BALLS = [(ball, omega, make_squash(planks))]
     n_real = len(real)
-elif BLOCK_ORDER == ("xylo", "metalplate"):            # joint layout: the pair stays level by construction
+elif BLOCK_ORDER in JOINT_ORDERS:                       # joint layout: the pair stays level by construction
     vs = sorted([[o for o in v if 0.0 <= o <= DUR - 0.05] for v in VOICES], key=len, reverse=True)
     side2 = 1.0 if len(VOICES[0]) >= len(VOICES[1]) else -1.0
     hitsA, hitsB = [make_hits(v, max_gap=DUO_MAX_GAP) for v in vs]

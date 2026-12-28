@@ -57,8 +57,61 @@ def layer_impact_rings(F, frame):
         col = np.minimum(255.0, GGL[gi]*0.70 + 85.0)*life**1.35
         cv2.polylines(frame, [fx(ring2)], True, tup(col), max(1, int(round(2.5*S*life))), AA, SHIFT)
 
+ARCS = []                                               # aqua: curved triple-tube rails beside the path (scenery the ball never touches)
+if AQUA:
+    _path = np.vstack([b for b, _, _ in BALLS])[::2]
+    for _i in range(2, NP_, 4):
+        for _sd in ((1.0, -1.0) if hit_pos[_i, 0] >= np.median(hit_pos[:, 0]) else (-1.0, 1.0)):
+            _c = hit_pos[_i] + np.array([_sd*0.55, 0.02, 0.10])
+            _th = np.linspace(-0.62*np.pi, 0.62*np.pi, 28)
+            _arc = lambda r, dy: np.stack([_c[0] + _sd*r*0.8*np.cos(_th), np.full(28, _c[1] + dy), _c[2] + r*np.sin(_th)], 1)
+            _pts = np.vstack([_arc(0.40, 0.0), _arc(0.34, 0.10)])
+            if (np.linalg.norm(_pts[::2, None, [0, 2]] - _path[None, :, [0, 2]], axis=2).min() > BALL_R + 0.07
+                    and np.linalg.norm(_pts[::2, None, [0, 2]] - pc[None, :, [0, 2]], axis=2).min() > 0.30
+                    and all(abs(_c[2] - a["c"][2]) > 0.9 for a in ARCS)):
+                ARCS.append(dict(c=_c, t=[_arc(0.40, 0.0), _arc(0.34, 0.10)])); break
+
+def layer_arcs(F, frame):
+    for a in ARCS:
+        if abs(a["c"][2] - F.B[2]) > 6: continue
+        for p3 in a["t"]:
+            q, z = F.PJ(p3)
+            if z.min() <= 0.3: continue
+            th = max(2, int(round(FOCAL*0.030/float(z.mean()))))
+            for end in (2, -3):                         # short standoffs to the wall
+                w3 = p3[end].copy(); w3[1] = WALL_Y
+                cv2.line(frame, *[tuple(map(int, v)) for v in fx(F.PJ(np.array([p3[end], w3]))[0])], (40, 84, 98), th, AA, SHIFT)
+            for col, k, lift in (((10, 44, 56), 1.35, 0.0), ((62, 158, 174), 1.0, 0.0), ((200, 252, 255), 0.34, 0.28)):
+                cv2.polylines(frame, [fx(q - [0.0, th*lift])], False, col, max(1, int(th*k)), AA, SHIFT)
+
+def layer_splash(F, frame):
+    """Aqua hits: ripples spreading over the block and a ring of flying droplets, added as light."""
+    for k in F.order:
+        gi = F.sel[k]; d = float(F.since[k])
+        if not aud[gi] or d < 0.0 or d >= 0.55: continue
+        q0, z0 = F.PJ(contact[gi:gi+1])
+        if z0[0] <= 0.3: continue
+        r = int(FOCAL*0.62/z0[0]); cx, cy = int(q0[0, 0]), int(q0[0, 1])
+        x0, y0, x1, y1 = max(0, cx - r), max(0, cy - r), min(W, cx + r), min(H, cy + r)
+        if x1 - x0 < 8 or y1 - y0 < 8: continue
+        o = np.array([x0, y0]); lay = np.zeros((y1 - y0, x1 - x0, 3), np.uint8); fade = (1.0 - d/0.55)**1.5
+        for i, lag in enumerate((0.0, 0.07, 0.15)):
+            u = d - lag
+            if u < 0: continue
+            rad = BALL_R*(0.5 + 6.0*u**0.7)
+            wob = 1.0 + 0.07*np.sin(5*ang + 9*u + i*2.1)
+            ring = contact[gi] + (rad*wob)[:, None]*(np.cos(ang)[:, None]*pa[gi] + np.sin(ang)[:, None]*pb[gi])
+            cv2.polylines(lay, [fx(F.PJ(ring)[0] - o)], True, tup(f3(80, 232, 255)*fade), max(1, int(round(3.0*S))), AA, SHIFT)
+        v = DUST_V[gi]*1.05
+        pts, zz = F.PJ(DUST_P0[gi] + v*d + 0.25*DUST_G*d*d)
+        for (px, py), z in zip(pts - o, zz):
+            if z > 0.3: cv2.circle(lay, (int(px), int(py)), max(1, int(round(2.6*S*fade + 0.6))), tup(f3(190, 255, 255)*fade), -1, AA)
+        soft = cv2.GaussianBlur(lay, (0, 0), max(0.8, 6.0*S))
+        frame[y0:y1, x0:x1] = cv2.add(cv2.add(frame[y0:y1, x0:x1], soft), lay)
+
 def layer_bloom(F, frame):
     """Glow halo around lit blocks (or tiny sharp micro-spark glint only when HIT_FX == 'caustic')."""
+    if AQUA: return layer_splash(F, frame)
     if HIT_FX == "caustic":
         for k in F.order:
             gi = F.sel[k]; d = float(F.since[k])

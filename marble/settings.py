@@ -5,7 +5,7 @@ ap.add_argument("source"); ap.add_argument("output")
 ap.add_argument("--detect-on",default="auto",choices=["auto","piano","guitar","other","bass","drums","vocals","mix"],help="instrument the ball follows; auto = the one with the clearest notes")
 ap.add_argument("--width",type=int,default=1080); ap.add_argument("--fps",type=int,default=60)
 ap.add_argument("--watermark",default="@gravitykeys"); ap.add_argument("--workdir",default="/tmp/work")
-ap.add_argument("--theme",default="",help="look: studio | pastel | neon | sunset | snow | cubes | dusk | metal | chimes | pastel_glass; empty = pick one at random")
+ap.add_argument("--theme",default="",help="look: studio | pastel | neon | sunset | snow | cubes | dusk | metal | chimes | pastel_glass | aqua; empty = pick one at random")
 ap.add_argument("--ball",default="",choices=["","marble","glass","swirl","rainbow","pearl","glass_swirl"],help="ball look; empty = the theme's own")
 ap.add_argument("--logo",default="",help="image file (PNG with transparency works best) shown on the wall instead of the text watermark")
 ap.add_argument("--decor",default="",help="wall decoration: empty = built-in (neon sign, emblem, equaliser) | a folder of your own images (PNG with transparency) | none")
@@ -217,15 +217,31 @@ BLOCKS = {
     "metalplate": dict(shape="rect", L=0.46, D=0.23, thick=1.15, lit="metalplate", detail=("rivets",),  # brushed dark gunmetal plate with satin-chrome bevel & rivets
                     body=((82, 88, 98), (44, 48, 56)),
                     cols=[(255, 142, 38), (255, 176, 58), (240, 108, 24)]),
+    "aglass":  dict(shape="bar_round", L=0.58, D=0.22, thick=1.9, lit="aqua",          # see-through aqua glass bar
+                    body=((110, 232, 240), (28, 148, 176)), cols=[(90, 240, 255)]),
+    "apuck":   dict(shape="disc", L=0.34, D=0.34, thick=1.6, lit="aqua",               # frosted aqua glass puck
+                    body=((124, 230, 238), (36, 150, 178)), cols=[(90, 240, 255)]),
     "drum":    dict(shape="disc", L=0.44, D=0.44, thick=2.4, lit="top",               # drum head
                     body=((200, 194, 180), (138, 132, 120)), cols=[(255, 150, 40), (255, 80, 80)]),
     "bar":     dict(shape="chamfer", D=0.20, thick=1.1, lit="top", detail=("dots",),  # xylophone bar
                     body=((158, 116, 74), (98, 68, 42)),
                     cols=[(255, 70, 70), (255, 150, 40), (255, 225, 40), (60, 235, 90), (70, 150, 255), (190, 90, 255)]),
 }
+THEMES["aqua"] = {**THEMES["pastel_glass"], **dict(  # dark teal pool tiles with moving water light, glass bars and pucks, chrome standoffs, ripple splash on hits
+    WALL_TILES=True, TILE=(0.56, 0.56, 0.0), WALL_PLASTER=0.45,
+    BG_BASE=44.0, BG_SPOT=20.0, BG_TINT=(0.26, 1.12, 1.36), SPOT_SIG=380.0, BG_DIAG=0.75,
+    SHADOW_K=0.55, SHADOW_SOFT=3.5, SUN=(0.40, 0.66, -0.62), WALL_Y=0.46, ROD_COL=(96, 128, 142),
+    RAIL_DIP=0.06, TURNTABLE_PROPS=False,
+    BALL_COLS=((8, 70, 130), (40, 200, 220), (220, 255, 255)),
+    SWIRL_COLS=[(10, 62, 170), (30, 150, 220), (130, 244, 236), (16, 92, 200), (214, 255, 250), (12, 120, 176)],
+    BALL2_COLS=[(8, 128, 112), (40, 220, 180), (196, 255, 226), (10, 96, 130), (120, 244, 206), (16, 160, 150)],
+    BLOCK_ORDER=("aglass", "apuck"))}
+AQUA = A.theme == "aqua"
+if AQUA: CAM_DIST = 3.5     # closer, like the reference: bigger glass and marble
+JOINT_ORDERS = (("xylo", "metalplate"), ("aglass", "apuck"))   # themes whose two balls are planned together
 if not A.theme:
     import random
-    A.theme = random.choice(list(THEMES)); print(f"Theme (random): {A.theme}")
+    A.theme = random.choice(list(THEMES)); print(f"Theme (random): {A.theme}"); AQUA = A.theme == "aqua"
 if A.theme not in THEMES: sys.exit(f"ERROR: unknown theme '{A.theme}' (choose from: {', '.join(THEMES)})")
 for _n, _t in THEMES.items(): assert _t.keys() == THEMES["studio"].keys(), f"theme '{_n}' is missing or has extra settings: {sorted(_t.keys() ^ THEMES['studio'].keys())}"
 globals().update(THEMES[A.theme])

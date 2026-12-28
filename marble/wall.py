@@ -37,7 +37,11 @@ if A.logo:                                              # your own logo takes th
     elif _lg.shape[2] == 3: _lg = cv2.cvtColor(_lg, cv2.COLOR_BGR2BGRA)
     DECOR.append(_entry(Image.fromarray(_lg[..., [2, 1, 0, 3]]), wm_width*0.28, 0.62))
 elif _name:                                             # the handle, embossed into the wall
-    if WM_EMBOSS_DARK:                                  # subtle embossed slate-charcoal 3D wall text matching upper-left key light
+    if AQUA:                                            # raised teal lettering with a light top edge
+        tex = _txt(_name, 80, (2, 20, 28, 200), 34, 4, 7).filter(ImageFilter.GaussianBlur(4))
+        for k in range(4, 0, -1): tex = Image.alpha_composite(tex, _txt(_name, 80, (10, 58, 74, 255), 34, k, int(round(k*1.2))))
+        DECOR.append(_entry(Image.alpha_composite(tex, _txt(_name, 80, (72, 168, 186, 255), 34)), wm_width*0.40, 0.92))
+    elif WM_EMBOSS_DARK:                                # subtle embossed slate-charcoal 3D wall text matching upper-left key light
         tex = _txt(_name, 80, (28, 34, 42, 95), 34, 4, 5).filter(ImageFilter.GaussianBlur(4))
         for k in range(3, 0, -1):
             tex = Image.alpha_composite(tex, _txt(_name, 80, (50, 56, 66, 220), 34, k, int(round(k*1.1))))
@@ -120,6 +124,50 @@ if TEX_ON:                                              # world-locked tileable 
     if LOOP_D is not None:                              # looped: a whole number of texture repeats per loop
         G_KZ = max(1, round(-G_PX*LOOP_D[2]/GTS))*GTS/(-G_PX*LOOP_D[2]); G_SH = LOOP_D[0]/LOOP_D[2]
 
+if AQUA:                                                # tileable water light: thin bright ridges of a warped wave field
+    CTS = 512
+    _y, _x = np.mgrid[0:CTS, 0:CTS].astype(np.float32)*(2*np.pi/CTS)
+    _u = _x + 0.55*np.sin(2*_y + 1.3) + 0.25*np.sin(3*_x + 5*_y); _v = _y + 0.55*np.sin(3*_x) + 0.25*np.sin(4*_x - 3*_y + 2.0)
+    _f = np.sin(3*_u)*np.sin(3*_v) + 0.55*np.sin(2*_u + 3*_v + 1.0)
+    CAUS = np.tile((np.exp(-(_f/0.20)**2)*255).astype(np.uint8), (6, 6))
+    CAUS = cv2.GaussianBlur(CAUS, (0, 0), 4.0)
+
+def add_caustics(F, out):
+    """World-locked moving water light: two wave layers crossing each other, plus a splash of light spreading over the wall on each hit."""
+    Cw = F.C + F.f*((WALL_Y - F.C[1])/F.f[1])
+    P4 = Cw + np.array([[-3.5, 0, 5.0], [3.5, 0, 5.0], [3.5, 0, -7.0], [-3.5, 0, -7.0]])
+    Q = np.float32(F.PJ(P4)[0]/2.0)
+    def layer(span, du, dv):                            # one drifting, gently swaying copy of the pattern
+        ppm = CTS/span
+        u, v = ppm*P4[:, 0] + du, -ppm*P4[:, 2] + dv
+        u, v = u - np.floor(u.min()/CTS)*CTS, v - np.floor(v.min()/CTS)*CTS
+        Mh = cv2.getPerspectiveTransform(np.float32(np.stack([u, v], 1)), Q)
+        return cv2.warpPerspective(CAUS, Mh, (HW, HH), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT).astype(np.float32)
+    t = F.t
+    a = layer(3.6, 62.0*t + 22.0*np.sin(1.9*t), 38.0*t)
+    b = layer(2.7, -48.0*t, 27.0*t + 26.0*np.sin(1.4*t + 1.0))
+    c = 0.42*(a + b) + a*b/150.0                        # where the two layers cross, the light flares and breaks up
+    yy, xx = np.mgrid[0:HH, 0:HW].astype(np.float32)     # ripple the whole pattern so the lines bend like water
+    c = cv2.remap(c, xx + 7.0*S*np.sin(yy/(34.0*S) + 2.6*t), yy + 7.0*S*np.sin(xx/(29.0*S) - 2.2*t),
+                  cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    c *= np.clip(1.0 - np.linspace(0, 1, HH)*1.1, 0.22, 1.0)[:, None].astype(np.float32)
+    ring = np.zeros((HH, HW), np.uint8); th = np.linspace(0, 2*np.pi, 64)
+    for k in np.argsort(F.since)[::-1]:                  # hit splashes on the wall behind the block
+        gi = F.sel[k]; d = float(F.since[k])
+        if not aud[gi] or d < 0.0 or d >= 0.9: continue
+        fade = (1.0 - d/0.9)**1.6
+        for i, lag in enumerate((0.0, 0.12, 0.25)):
+            u = d - lag
+            if u < 0: continue
+            r = (0.12 + 1.25*u**0.65)*(1.0 + 0.045*np.sin(7*th + 11*u + i*2.0 + gi))
+            pts = np.stack([pc[gi, 0] + r*np.cos(th), np.full(64, WALL_Y), pc[gi, 2] + r*np.sin(th)], 1)
+            q, z = F.PJ(pts)
+            if z.min() <= 0.3: continue
+            cv2.polylines(ring, [fx(q/2.0)], True, int(255*fade*(1.0 - 0.25*i)), max(1, int(round(4.0*S))), AA, SHIFT)
+    ring = cv2.GaussianBlur(ring, (0, 0), max(0.8, 4.0*S)).astype(np.float32)
+    c = cv2.resize(c + 1.5*ring, (W, H))
+    return np.clip(out + c[..., None]*np.float32((0.04, 0.23, 0.27)), 0, 255).astype(np.uint8)
+
 def layer_wall(F):
     """Wall gradient with the spotlight that follows the ball, plus coloured light spill behind lit blocks."""
     PJ, sel, since = F.PJ, F.sel, F.since
@@ -157,7 +205,8 @@ def layer_wall(F):
     u, v = u - np.floor(u.min()/GTS)*GTS, v - np.floor(v.min()/GTS)*GTS      # same texture, moved by whole repeats into the tiled image
     Mh = cv2.getPerspectiveTransform(np.float32(np.stack([u, v], 1)), np.float32(F.PJ(P4)[0]))
     g = cv2.warpPerspective(GRAIN, Mh, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
-    return cv2.multiply(out, cv2.merge([g, g, g]), scale=1.0/128.0)
+    out = cv2.multiply(out, cv2.merge([g, g, g]), scale=1.0/128.0)
+    return add_caustics(F, out) if AQUA else out
 
 def layer_tiles(F, frame):
     """Faint tile lines, slightly lighter than the wall."""
@@ -175,6 +224,12 @@ def layer_tiles(F, frame):
                     np.stack([np.full(len(kk), xb), hy, zh], 1)], 1)
     q, _ = F.PJ(np.concatenate([ver, hor]).reshape(-1, 3))
     tm = np.zeros((H, W), np.uint8)
+    if AQUA:                                             # dark grout with a lit lower lip
+        cv2.polylines(tm, list(fx(q + [0.0, 2.4*S]).reshape(-1, 2, 2)), False, 26, TH2, AA, SHIFT)
+        frame = cv2.add(frame, cv2.merge([tm//4, tm, tm]))
+        dm = np.zeros((H, W), np.uint8)
+        cv2.polylines(dm, list(fx(q).reshape(-1, 2, 2)), False, 30, max(2, TH2 + 1), AA, SHIFT)
+        return cv2.subtract(frame, cv2.merge([dm, dm, dm]))
     cv2.polylines(tm, list(fx(q).reshape(-1, 2, 2)), False, TILE_LIFT, TH2, AA, SHIFT)
     return cv2.add(frame, cv2.merge([tm, tm, tm]))
 
