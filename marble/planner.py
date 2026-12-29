@@ -400,7 +400,16 @@ tf = np.arange(N_FRAMES)/FPS
 tf = np.r_[tf, LOOP_DURATION]                       # include the exact loop endpoint for state matching
 if not TWO:
     hits = make_hits(real, True); T = [h[0] for h in hits]
-    segs, planks, rails, n_clip, LOOP_D = plan_path(hits, block_styles(T), loop=True)
+    styles = block_styles(T)
+    best = None
+    for _try in range(30 if AQUA else 1):               # aqua: plan again until no hop clips, keep the cleanest layout
+        N_OVERLAP[0] = 0
+        res = plan_path(hits, styles, loop=True)
+        score = (N_OVERLAP[0], res[3])
+        if best is None or score < best[0]: best = (score, res)
+        if score == (0, 0): break
+    N_OVERLAP[0] = best[0][0]
+    segs, planks, rails, n_clip, LOOP_D = best[1]
     ball, omega = eval_path(tf, segs)
     BALLS = [(ball, omega, make_squash(planks))]
     n_real = len(real)
@@ -414,7 +423,8 @@ elif BLOCK_ORDER in JOINT_ORDERS:                       # joint layout: the pair
     for h, T_, st_ in ((hitsA, TA, stA), (hitsB, TB, stB)):  # a ball whose part starts late gets a silent first block, so both open level
         if T_[0] - t0 > 0.2: h.insert(0, (t0, False)); T_.insert(0, t0); st_.insert(0, st_[0])
     tried = []
-    for rate in (1.4, 1.8, 2.2, 2.6):                   # slowest descent with the fewest clipping hops wins
+    rates = (1.4, 1.8, 2.2, 2.6) + ((2.0, 2.4, 3.0, 1.6, 1.8, 2.2, 2.6, 2.0, 2.4, 2.8, 2.2, 1.8) if AQUA else ())
+    for rate in rates:                                  # slowest descent with the fewest clipping hops wins
         shared = []
         a = plan_duo(hitsA, stA, -side2*DUO_X, rate, t0, shared)
         b = plan_duo(hitsB, stB, side2*DUO_X, rate, t0, shared)
