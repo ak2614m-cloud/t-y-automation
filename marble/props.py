@@ -39,7 +39,7 @@ _PROP_DIRS = [os.path.join(_REPO_ROOT, "props_assets"), os.path.join(_REPO_ROOT,
 SHELF_R = 0.26
 _BRACKET_DROP = 0.32
 _ELBOW_R = 0.09
-_FIG_H = {"robot": 0.54, "gramophone": 0.52}
+_FIG_H = {"robot": 0.90, "gramophone": 0.90}
 _YAW_ANGLES = np.linspace(-22.0, 22.0, 13)
 _SPRITE_CACHE = {}
 _GRAM_GLOW_CACHE = []
@@ -647,14 +647,14 @@ if TURNTABLE_PROPS:
     if _z_top > _z_bot:
         _z_step = max(4.4, (_z_top - _z_bot)/max(2.0, min(6.0, round((_z_top - _z_bot)/5.0))))
         _zs = list(np.arange(_z_top, _z_bot - 0.1, -_z_step))
-        _dx_cands = (1.16, 1.26, 1.36, 1.46) if TWO else (0.86, 0.98, 1.10, 1.22)
+        _dx_cands = (1.16, 1.26, 1.36, 1.46) if TWO else (0.86, 0.98, 1.10, 1.22, 1.36, 1.50)
         _clr_cands = (0.72, 0.58) if TWO else (0.74, 0.58)
         for _j, _zt in enumerate(_zs):
             _kind = "robot" if _j % 2 == 0 else "gramophone"
             _side = 1.0 if _kind == "robot" else -1.0
             _k = int(np.argmin(np.abs(CTR[:, 2] - _zt)))
             _cx0, _cz0 = float(fx_[_k]), float(CTR[_k, 2])
-            _dz_cands = (0.45, 0.80, 0.10, -0.35) if _side > 0 else (-0.45, -0.80, -0.10, 0.35)
+            _dz_cands = (0.45, 0.80, 0.10, -0.35, 1.2, -0.8, 1.6, -1.3) if _side > 0 else (-0.45, -0.80, -0.10, 0.35, -1.2, 0.8, -1.6, 1.3)
             _py = WALL_Y - SHELF_R - 0.06
             _fh = _FIG_H[_kind]
             _found = None
@@ -668,6 +668,7 @@ if TURNTABLE_PROPS:
                         _px = _cx0 + _side*_dx
                         if TWO and abs(_px) < _outer_x + SHELF_R + 0.16: continue
                         if np.hypot(_ob[:, 0] - _px, _ob[:, 1] - _pz).min() < _min_clr: continue
+                        if min(np.hypot(_ob[:, 0] - _px, _ob[:, 1] - (_pz + _h)).min() for _h in (0.5*_fh, _fh)) < 0.45: continue   # the figure's body and head keep clear too, not only its base
                         if any(np.hypot(_px - qx, _pz - qz) < 1.8 for qx, qz in _placed): continue
                         if not _prop_fits_screen(_px, _py, _pz, _fh): continue
                         _found = (_px, _pz); break
