@@ -217,9 +217,9 @@ BLOCKS = {
     "metalplate": dict(shape="rect", L=0.46, D=0.23, thick=1.15, lit="metalplate", detail=("rivets",),  # brushed dark gunmetal plate with satin-chrome bevel & rivets
                     body=((82, 88, 98), (44, 48, 56)),
                     cols=[(255, 142, 38), (255, 176, 58), (240, 108, 24)]),
-    "aglass":  dict(shape="bar_round", L=0.58, D=0.22, thick=1.9, lit="aqua",          # see-through aqua glass bar
+    "aglass":  dict(shape="bar_round", L=0.44, D=0.21, thick=1.1, lit="aqua",          # see-through aqua glass bar
                     body=((110, 232, 240), (28, 148, 176)), cols=[(90, 240, 255)]),
-    "apuck":   dict(shape="disc", L=0.34, D=0.34, thick=1.6, lit="aqua",               # frosted aqua glass puck
+    "apuck":   dict(shape="disc", L=0.27, D=0.27, thick=1.1, lit="aqua",               # frosted aqua glass puck
                     body=((124, 230, 238), (36, 150, 178)), cols=[(90, 240, 255)]),
     "drum":    dict(shape="disc", L=0.44, D=0.44, thick=2.4, lit="top",               # drum head
                     body=((200, 194, 180), (138, 132, 120)), cols=[(255, 150, 40), (255, 80, 80)]),
