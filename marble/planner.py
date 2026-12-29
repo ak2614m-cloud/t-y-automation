@@ -29,7 +29,7 @@ CONTACT_MARGIN = 0.006                              # small clearance prevents f
 RAIL_R, RAIL_HALF = 0.012, 0.08
 RAIL_H = float(np.sqrt((BALL_R + RAIL_R)**2 - RAIL_HALF**2))
 KROLL  = 5.0/7.0
-MAX_RAIL_GAP = max(1.2, GAP_RAIL + 0.4)             # gaps from GAP_RAIL roll along a short rail; longer ones are split
+MAX_RAIL_GAP = max(2.0, GAP_RAIL + 0.4)             # gaps from GAP_RAIL roll along a short rail; longer ones are split
 KV = CAM_DIST/4.1                                   # close camera -> sideways steps shrink with the view
 VSIDE = (1.5, 2.6)                                  # sideways speed a hop may have (m/s): steady from hop to hop, never a dash
 POCKET_GAP = 0.25                                   # runs of notes closer than this ricochet side to side between facing blocks
@@ -64,6 +64,25 @@ def make_hits(real, loop=False, max_gap=MAX_RAIL_GAP):
             tmp += [(ta + k*gap/m, False) for k in range(1, m)]
         tmp.append((tb, ab))
     return tmp
+
+def hit_midi(T):
+    """--pitch-layout: the MIDI note heard at each hit time (None = no note there, or the option is off)."""
+    if not (PITCH_LAYOUT and PITCH_EVENTS): return [None]*len(T)
+    et = np.array([e[0] for e in PITCH_EVENTS]); m = []
+    for t in T:                                         # same note matching as the collision sound in render.py
+        j = int(np.argmin(np.abs(et - t)))
+        m.append(PITCH_EVENTS[j][1][0] if abs(et[j] - t) <= 0.08 and PITCH_EVENTS[j][1] else None)
+    return m
+
+def pitch_x(T, xl):
+    """--pitch-layout: the sideways spot each hit aims at (low notes left, high notes right); None where no pitch is known."""
+    none = [None]*len(T)
+    m = hit_midi(T)
+    known = [v for v in m if v is not None]
+    if len(known) < 8: return none
+    lo, hi = np.percentile(known, [5, 95])              # the song's own range fills the width
+    if hi - lo < 1: return none
+    return [None if v is None else float(np.clip((v - lo)/(hi - lo)*2 - 1, -1, 1))*xl for v in m]
 
 sec_t, sec_lab = find_sections(MIX_AUDIO)               # always found: block families and props both go by them
 assert len(sec_lab) == len(sec_t) + 1 and min(sec_lab) >= 0
@@ -192,6 +211,7 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
     loop: the path is one period of an endless one - the last block throws the ball onto a copy of the first block,
     LOOP_DURATION later and D lower, so the clip's last frame runs straight into its first. Returns D as well."""
     T = [h[0] for h in hits]
+    PX = pitch_x(T, xl) if lead is None else [None]*len(T)   # the second ball keeps beside the first instead
     tfall = max(0.45, T[0] + 0.05)
     def lead_at(tt):                                    # the first ball's position at these times
         return np.stack([np.interp(tt, lead['t'], lead['p'][:, j]) for j in range(3)], axis=1)
@@ -225,15 +245,21 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
             q = lead_at(np.linspace(t0, t1, len(pts)))
             soft.extend([3.2 - float(np.abs(pts[:, 0] - q[:, 0]).max()), 4.5 - abs(float(end[2] - q[-1, 2]))])
             return [float(np.linalg.norm(pts - q, axis=1).min()) - 0.45]
+        dx = None if PX[i+1] is None or k >= 20 else lane + PX[i+1] - P[0]   # --pitch-layout: how far the next note's spot is; later tries fall back to the free layout, a clean hop beats pitch
         if gap < GAP_RAIL:                                              # ---- normal hop ----
             small = gap < 0.25
             pocket = gap < POCKET_GAP and k < 60 and ((i > 0 and ta - T[i-1] < POCKET_GAP) or (i + 2 < len(T) and T[i+2] - tb < POCKET_GAP))
             if pocket:                                  # fast run: reverse every hop, short step -> a tight zigzag between facing blocks
                 sd = -side
                 step = sd*float(np.clip(rng.uniform(2.6, 3.4)*gap, 0.60, 0.95))*KV*min(widen, 1.4)   # diagonal rebounds wide enough for facing blocks, at one steady speed
+                if dx is not None: step = sd*(0.95 if sd*dx > 0 else 0.60)*KV*min(widen, 1.4)   # long step toward the note, short step away: the zigzag drifts with the tune
             else:
                 sd = pref if k % 3 != 2 else -pref
                 step = sd*float(np.clip(rng.uniform(*VSIDE)*gap, 0.34 if small else 0.42, 1.5*KV))*widen
+                # shortcut: a hop needs a minimum sideways step and fast runs must zigzag to stay clear, so this is a melody contour, not an exact piano roll; exact note columns need their own planner
+                if dx is not None and abs(dx) > 0.2:
+                    sd = float(np.sign(dx))
+                    step = sd*float(np.clip(abs(dx), 0.34 if small else 0.42, 1.5*KV))*widen
             yj = float(np.clip(rng.normal(0, 0.02), -0.04, 0.04))
             if zline is None: dz = drop_for(gap)
             else: dz = float(np.clip(P[2] - (zline[2] - zline[0]*(tb - zline[1])), -0.4, DROP_MAX))   # aim at the shared line
@@ -329,6 +355,8 @@ def plan_path(hits, styles, lane=0.0, xl=XLIM, lead=None, zline=None, loop=False
         om = np.cross(fin[1]['n'], vfin)/BALL_R*0.6
         segs[0].update(p0=P - D, v0=vfin, om=om)
         segs.append(dict(kind='f', t0=T[-1], t1=T[-1] + tfall, p0=P, v0=vfin, om=om))
+    _kx = [(pk['bp'][0], x) for pk, x in zip(planks, PX) if x is not None]
+    if len(_kx) >= 8: print(f"Pitch layout: x follows pitch, r={np.corrcoef(np.array(_kx).T)[0, 1]:.2f}; {np.mean([abs(a - lane - b) <= 0.45 for a, b in _kx]):.0%} of blocks within one step of their note's spot")
     return segs, planks, rails, n_clip, D
 
 # ---------- 4e2. joint two-ball layout (pastel_glass): both balls ride one shared descent line, each in its own lane ----------
@@ -402,7 +430,7 @@ if not TWO:
     hits = make_hits(real, True); T = [h[0] for h in hits]
     styles = block_styles(T)
     best = None
-    for _try in range(30 if AQUA else 1):               # aqua: plan again until no hop clips, keep the cleanest layout
+    for _try in range(30 if AQUA or PITCH_LAYOUT else 1):   # aqua, pitch layout: plan again until no hop clips, keep the cleanest layout
         N_OVERLAP[0] = 0
         res = plan_path(hits, styles, loop=True)
         score = (N_OVERLAP[0], res[3])
@@ -460,6 +488,7 @@ else:                                                   # the busier hand plans 
     n_real = len(set(vs[0]) | set(vs[1]))
     CAM_D *= 1.3                                        # pull back so both balls fit
 squash = BALLS[0][2]
+for _pk, _m in zip(planks, hit_midi([pk['t'] for pk in planks])): _pk['midi'] = _m if _pk['audible'] else None   # the note each block plays: sets its colour
 
 # ---------- 4f2. safety pass: any block still touching another block, pin or rail shrinks toward its hit point until clear ----------
 def shrink(pk, f):

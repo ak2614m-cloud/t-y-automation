@@ -11,6 +11,8 @@ ap.add_argument("--logo",default="",help="image file (PNG with transparency work
 ap.add_argument("--decor",default="",help="wall decoration: empty = built-in (neon sign, emblem, equaliser) | a folder of your own images (PNG with transparency) | none")
 ap.add_argument("--two-balls",action="store_true",help="allow a second ball when the music is two-handed (default: one ball)")
 ap.add_argument("--props",action="store_true",help="speaker boxes on small shelves beside the path, one per section of the song (any theme)")
+ap.add_argument("--pitch-layout",action="store_true",help="the ball follows the melody: it steps right when the tune rises and left when it falls (any theme)")
+ap.add_argument("--punchline",default="",help="caption fixed near the top of the screen for the whole video; | starts a new line; emoji allowed. Uses punchline.ttf from the current folder if present")
 ap.add_argument("--stills",default="",help="comma-separated seconds: write PNG previews next to OUTPUT instead of a video")
 A=ap.parse_args()
 WORK=A.workdir; os.makedirs(WORK,exist_ok=True)
@@ -32,6 +34,7 @@ VY_BOUNCE        = None    # upward speed after a normal hit, px/s. Auto: 220 sc
 SECTION_DB       = None    # how different the sound must get (dB) before the block family changes. Auto: about one change per 15 s
 INSTR_MIN        = None    # how sure the instrument recogniser must be (0-1). Auto: half this song's strong (90th percentile) instrument score, 0.05-0.20
 INSTR_HOLD       = None    # seconds an instrument's block is kept before it may switch (stops flicker). Auto: ~12 typical note gaps (a phrase), 3-6 s
+PITCH_LAYOUT     = A.pitch_layout
 PROPS            = A.props # features come from the command line and work in every theme; a theme only sets the look
 # camera and motion: the same for every theme
 CAM_PITCH_DEG, CAM_YAW_DEG, CAM_ROLL_DEG = 24.0, -10.0, 0.0   # pitch: 0 = straight-on, larger = more from above; yaw: sideways angle

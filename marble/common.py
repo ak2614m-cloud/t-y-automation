@@ -1,6 +1,6 @@
 """Shared drawing basics: projection, static block geometry, glow colours, gradient face fill, light direction."""
 from collections import OrderedDict
-from .planner import *
+from .plan import *
 
 # ===== CELL 5: Render (OpenCV, all CPU cores) + original audio -> final Instagram video =====
 # V5 look: blackish studio wall with a spotlight gradient that follows the ball, coloured light
@@ -64,12 +64,18 @@ GRAD_PALETTE = np.array([
     [(255, 210,  45), (230, 145,  30), (255, 220,  60)],   # sunburst gold -> topaz
     [(110, 230,  95), ( 45, 180, 155), (130, 245, 115)],   # mint emerald -> teal
 ], np.float32)
+import colorsys
+NOTE_COLS = np.float32([colorsys.hsv_to_rgb(k/12, 0.85, 1.0) for k in range(12)])*255   # one colour per note name: every C looks the same in any octave
 SRC = np.array([p.get("src", i) for i, p in enumerate(planks)])   # loop copies take the colours of the block they repeat
 pal_i = SRC % len(GRAD_PALETTE)                            # same cycling order as V5
 GC1, GC2, GGL = GRAD_PALETTE[pal_i, 0], GRAD_PALETTE[pal_i, 1], GRAD_PALETTE[pal_i, 2]
+NOTE_BD = [None]*NP_
 for _i, _p in enumerate(planks):                           # block families with their own colours override the glow
     _cols = GLOW_COLS or BLOCKS[_p["style"]].get("cols")
     if _cols: GGL[_i] = _cols[SRC[_i] % len(_cols)]
+    if _p.get("midi") is not None:                         # --pitch-layout: the note decides the colour (C red, then round the colour wheel), over the theme's own
+        GGL[_i] = NOTE_COLS[_p["midi"] % 12]; GC1[_i] = GGL[_i]; GC2[_i] = GGL[_i]*0.6
+        NOTE_BD[_i] = (tuple(GGL[_i]*0.75 + 50), tuple(GGL[_i]*0.55 + 25))   # body gradient for families whose bodies are coloured
 
 def f3(*v): return np.array(v, np.float32)
 def tup(c): return tuple(float(v) for v in c)
@@ -77,8 +83,12 @@ def tup(c): return tuple(float(v) for v in c)
 _GRAD = OrderedDict()
 _GRAD_BYTES = 0
 _GRAD_MAX_BYTES = 8 * 1024 * 1024   # hard 8 MB LRU cap per worker (keeps RAM flat across 1080p-4K)
+import threading
+_GRAD_LOCK = threading.Lock()       # Windows renders with threads that share this cache: one may evict a key another just looked up
 def grad_parts(rh, rw):
     """Per box size: (1 - blend, blend, gloss band shape), cached in a small byte-bounded LRU cache."""
+    with _GRAD_LOCK: return _grad_parts(rh, rw)
+def _grad_parts(rh, rw):
     global _GRAD_BYTES
     key = (rh, rw)
     g = _GRAD.get(key)

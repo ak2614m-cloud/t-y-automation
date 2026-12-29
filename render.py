@@ -13,64 +13,6 @@ from marble.rails import *
 from marble.props import *
 from marble.fx import *
 
-# ---------- audio (original quality, same timeline as the analysed track) + encoder ----------
-AUDIO_ST = os.path.join(WORK, "audio_full.wav")
-_fallback_midi = (60, 62, 64, 67, 69, 72, 74, 76)
-_pitch_use = {}
-_hit_audio = []
-for _i, _pk in enumerate(planks):
-    _t = float(_pk["t"])
-    if not 0.0 <= _t < DUR or not _pk.get("audible", True): continue   # silent filler blocks add no note
-    _midi = None
-    if PITCH_EVENTS:
-        _ei = int(np.argmin([abs(_t - _e[0]) for _e in PITCH_EVENTS]))
-        _et, _notes = PITCH_EVENTS[_ei]
-        if _notes and abs(_t - _et) <= 0.08:
-            _slot = _pitch_use.get(_ei, 0)
-            _midi = int(_notes[min(_slot, len(_notes)-1)])
-            _pitch_use[_ei] = _slot + 1
-    if _midi is None: _midi = _fallback_midi[_i % len(_fallback_midi)]
-    _pan = float(np.clip(_pk["bp"][0]/2.4, -1.0, 1.0))
-    _hit_audio.append((_t, _midi, _pan))
-_n_hit_audio = write_hit_mix(FINAL_AUDIO, AUDIO_ST, _hit_audio, LOOP_DURATION)
-print(f"Mixed {_n_hit_audio} collision notes into the audio bed")
-
-# ---------- loop point: a clean video cut; 30 ms audio fades at both ends so the replay does not click ----------
-_sr, _a = wavfile.read(AUDIO_ST); _a = _a.astype(np.float32)
-_k = min(len(_a)//4, int(0.03*_sr)); _ramp = np.linspace(0.0, 1.0, _k)[:, None]
-_a[:_k] *= _ramp; _a[-_k:] *= _ramp[::-1]
-wavfile.write(AUDIO_ST, _sr, np.round(_a).astype(np.int16))
-
-# ---------- free audio-analysis globals and trim heap before fork() so workers inherit a lean address space ----------
-for _nm in ("_a", "_ramp", "_hit_audio", "_pitch_use", "PITCH_EVENTS", "SND", "SND_IX", "MAG", "freqs", "ftimes", "x", "lvl", "lvl_db", "music", "talk"):
-    globals().pop(_nm, None)
-    for _mod in ("marble.audio", "marble.planner", "marble.common"):
-        if _mod in sys.modules: sys.modules[_mod].__dict__.pop(_nm, None)
-gc.collect()
-try: ctypes.CDLL("libc.so.6").malloc_trim(0)
-except Exception: pass
-
-def pick_encoder():
-    k = (W/1080)**2                                     # bitrate limits grow with the pixel count (4K = 4x of 1080)
-    nv = ["-c:v", "h264_nvenc", "-preset", "fast", "-b:v", f"{10*k:.0f}M", "-maxrate", f"{14*k:.0f}M", "-bufsize", f"{20*k:.0f}M"]
-    test = ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=c=gray:s={W}x{H}:r={FPS}:d=0.2",
-            "-pix_fmt", "yuv420p"] + nv + ["-f", "null", "-"]
-    try:
-        if subprocess.run(test, capture_output=True, timeout=60).returncode == 0: return nv, "GPU (NVENC)"
-    except Exception:
-        pass
-    return ["-c:v", "libx264", "-preset", "fast", "-crf", "17", "-profile:v", "high",
-            "-maxrate", f"{20*k:.0f}M", "-bufsize", f"{40*k:.0f}M"], "CPU (x264)"
-enc, enc_name = pick_encoder()
-print("Encoder:", enc_name)
-
-cmd = (["ffmpeg", "-y", "-loglevel", "error",
-        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
-        "-i", AUDIO_ST, "-map", "0:v:0", "-map", "1:a:0",
-        "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"] + enc +
-       ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-        "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", OUT])
-
 # ===== LAYERS: each function draws one thing; render_frame() at the end lists them back to front =====
 class _F: pass                                          # per-frame values shared by the layers
 
@@ -126,46 +68,108 @@ def render_frame(fi):
     layer_props(F, frame)
     if TRAIL: layer_trail(F, frame)
     layer_rails_back(F, frame)
-    if AQUA: layer_arcs(F, frame)
     layer_blocks_and_ball(F, frame)
     if DUST: layer_dust(F, frame)
     if DUST: layer_impact_rings(F, frame)
     layer_rails_front(F, frame)
     layer_bloom(F, frame)
     if DOF: frame = layer_dof(F, frame)
+    if PUNCH: layer_punchline(frame)
     return frame.tobytes()
 
-# ---------- parallel render: one worker process per CPU core, frames written in order ----------
 def _worker_init():
     cv2.setNumThreads(0)            # each worker is single-threaded; the pool supplies the parallelism
 
-if A.stills:                        # preview mode: a few PNG frames, no video
-    for ts in A.stills.split(","):
-        im = np.frombuffer(render_frame(min(N_FRAMES, max(0, int(round(float(ts)*FPS))))), np.uint8).reshape(H, W, 3)
-        cv2.imwrite(f"{os.path.splitext(OUT)[0]}_{ts}.png", im[..., ::-1])
-    sys.exit(0)
+def main():
+    # ---------- audio (original quality, same timeline as the analysed track) + encoder ----------
+    AUDIO_ST = os.path.join(WORK, "audio_full.wav")
+    _fallback_midi = (60, 62, 64, 67, 69, 72, 74, 76)
+    _pitch_use = {}
+    _hit_audio = []
+    for _i, _pk in enumerate(planks):
+        _t = float(_pk["t"])
+        if not 0.0 <= _t < DUR or not _pk.get("audible", True): continue   # silent filler blocks add no note
+        _midi = None
+        if PITCH_EVENTS:
+            _ei = int(np.argmin([abs(_t - _e[0]) for _e in PITCH_EVENTS]))
+            _et, _notes = PITCH_EVENTS[_ei]
+            if _notes and abs(_t - _et) <= 0.08:
+                _slot = _pitch_use.get(_ei, 0)
+                _midi = int(_notes[min(_slot, len(_notes)-1)])
+                _pitch_use[_ei] = _slot + 1
+        if _midi is None: _midi = _fallback_midi[_i % len(_fallback_midi)]
+        _pan = float(np.clip(_pk["bp"][0]/2.4, -1.0, 1.0))
+        _hit_audio.append((_t, _midi, _pan))
+    _n_hit_audio = write_hit_mix(FINAL_AUDIO, AUDIO_ST, _hit_audio, LOOP_DURATION)
+    print(f"Mixed {_n_hit_audio} collision notes into the audio bed")
 
-N_WORKERS = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 2)   # cores this job may use
-BATCH = 2*N_WORKERS                 # bounded in-flight frame queue (keeps RAM low at 1080p-4K)
-cv2.setNumThreads(0)
-if hasattr(os, "fork"):
-    pool = mp.get_context("fork").Pool(N_WORKERS, initializer=_worker_init, maxtasksperchild=200)   # recycle workers to prevent heap drift
-else:                               # Windows has no fork: threads share the arrays; numpy/OpenCV release the GIL, so cores still help
-    from multiprocessing.pool import ThreadPool
-    pool = ThreadPool(N_WORKERS)
-proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-print(f"Rendering with {N_WORKERS} worker processes")
-t0 = time.time()
-try:
-    with tqdm(total=N_FRAMES, desc="Rendering", unit="frame", smoothing=0.05) as pbar:
-        for s0 in range(0, N_FRAMES, BATCH):
-            for buf in pool.imap(render_frame, range(s0, min(N_FRAMES, s0 + BATCH))):   # imap keeps frame order
-                proc.stdin.write(buf); pbar.update(1)
-finally:
-    pool.terminate(); pool.join()
-    proc.stdin.close(); proc.wait()
-if proc.returncode != 0:
-    raise RuntimeError("ffmpeg failed")
+    # ---------- loop point: a clean video cut; 30 ms audio fades at both ends so the replay does not click ----------
+    _sr, _a = wavfile.read(AUDIO_ST); _a = _a.astype(np.float32)
+    _k = min(len(_a)//4, int(0.03*_sr)); _ramp = np.linspace(0.0, 1.0, _k)[:, None]
+    _a[:_k] *= _ramp; _a[-_k:] *= _ramp[::-1]
+    wavfile.write(AUDIO_ST, _sr, np.round(_a).astype(np.int16))
 
-print(f"Done in {(time.time()-t0)/60:.1f} min -> {OUT}")
-print("OUTPUT:", OUT)
+    # ---------- free audio-analysis globals and trim heap before fork() so workers inherit a lean address space ----------
+    for _nm in ("_a", "_ramp", "_hit_audio", "_pitch_use", "PITCH_EVENTS", "SND", "SND_IX", "MAG", "freqs", "ftimes", "x", "lvl", "lvl_db", "music", "talk"):
+        globals().pop(_nm, None)
+        for _mod in ("marble.audio", "marble.planner", "marble.common"):
+            if _mod in sys.modules: sys.modules[_mod].__dict__.pop(_nm, None)
+    del _a, _ramp, _hit_audio, _pitch_use
+    gc.collect()
+    try: ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception: pass
+
+    def pick_encoder():
+        k = (W/1080)**2                                     # bitrate limits grow with the pixel count (4K = 4x of 1080)
+        nv = ["-c:v", "h264_nvenc", "-preset", "fast", "-b:v", f"{10*k:.0f}M", "-maxrate", f"{14*k:.0f}M", "-bufsize", f"{20*k:.0f}M"]
+        test = ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=c=gray:s={W}x{H}:r={FPS}:d=0.2",
+                "-pix_fmt", "yuv420p"] + nv + ["-f", "null", "-"]
+        try:
+            if subprocess.run(test, capture_output=True, timeout=60).returncode == 0: return nv, "GPU (NVENC)"
+        except Exception:
+            pass
+        return ["-c:v", "libx264", "-preset", "fast", "-crf", "17", "-profile:v", "high",
+                "-maxrate", f"{20*k:.0f}M", "-bufsize", f"{40*k:.0f}M"], "CPU (x264)"
+    enc, enc_name = pick_encoder()
+    print("Encoder:", enc_name)
+
+    cmd = (["ffmpeg", "-y", "-loglevel", "error",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
+            "-i", AUDIO_ST, "-map", "0:v:0", "-map", "1:a:0",
+            "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"] + enc +
+           ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", OUT])
+
+    # ---------- parallel render: one worker process per CPU core, frames written in order ----------
+    if A.stills:                        # preview mode: a few PNG frames, no video
+        for ts in A.stills.split(","):
+            im = np.frombuffer(render_frame(min(N_FRAMES, max(0, int(round(float(ts)*FPS))))), np.uint8).reshape(H, W, 3)
+            cv2.imwrite(f"{os.path.splitext(OUT)[0]}_{ts}.png", im[..., ::-1])
+        sys.exit(0)
+
+    N_WORKERS = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 2)   # cores this job may use
+    BATCH = 2*N_WORKERS                 # bounded in-flight frame queue (keeps RAM low at 1080p-4K)
+    cv2.setNumThreads(0)
+    if hasattr(os, "fork"):
+        pool = mp.get_context("fork").Pool(N_WORKERS, initializer=_worker_init, maxtasksperchild=200)   # recycle workers to prevent heap drift
+    else:                               # Windows has no fork: worker processes load the saved plan (threads would share one core through the GIL)
+        os.environ["MARBLE_PLAN"] = os.path.join(WORK, "plan.pkl"); save_plan(os.environ["MARBLE_PLAN"])
+        pool = mp.get_context("spawn").Pool(N_WORKERS, initializer=_worker_init)
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    print(f"Rendering with {N_WORKERS} worker processes")
+    t0 = time.time()
+    try:
+        with tqdm(total=N_FRAMES, desc="Rendering", unit="frame", smoothing=0.05) as pbar:
+            for s0 in range(0, N_FRAMES, BATCH):
+                for buf in pool.imap(render_frame, range(s0, min(N_FRAMES, s0 + BATCH))):   # imap keeps frame order
+                    proc.stdin.write(buf); pbar.update(1)
+    finally:
+        pool.terminate(); pool.join()
+        proc.stdin.close(); proc.wait()
+    if proc.returncode != 0:
+        raise RuntimeError("ffmpeg failed")
+
+    print(f"Done in {(time.time()-t0)/60:.1f} min -> {OUT}")
+    print("OUTPUT:", OUT)
+
+if __name__ == "__main__": main()

@@ -147,6 +147,11 @@ def lighting(F, gi):                                    # (half vector for highl
 def poly(frame, F, P3, col):                            # flat-filled polygon from 3D points
     cv2.fillConvexPoly(frame, fx(F.PJ(P3)[0]), tup(np.clip(col, 0, 255)), AA, SHIFT)
 
+def body_of(gi, st):
+    """A block's body gradient. With --pitch-layout, families whose bodies are coloured (a `bodies` list, aqua glass) take the note's colour."""
+    if NOTE_BD[gi] is not None and ("bodies" in st or st["lit"] == "aqua"): return NOTE_BD[gi]
+    return st["bodies"][SRC[gi] % len(st["bodies"])] if "bodies" in st else st["body"]
+
 def draw_caustic_on_block(frame, F, gi, lit, fl, qt, gain=0.45):
     """Restrained physical hit feedback on top of a block: tight contact shadow + refracted coloured caustic pool."""
     if HIT_FX != "caustic": return
@@ -217,7 +222,7 @@ def draw_pastel_bar(frame, F, gi, lit, fl):
     """Satin-matte pastel xylophone bar: stays pastel before and after hit, soft bevel, peg holes, caustic contact."""
     m = MESH[gi]; st = m["st"]; K = len(m["top"])
     q, _ = F.PJ(np.vstack([m["top"], m["bot"]])); qt, qb = q[:K], q[K:]
-    bd = st["bodies"][SRC[gi] % len(st["bodies"])] if "bodies" in st else st["body"]
+    bd = body_of(gi, st)
     b1, b2 = f3(*bd[0]), f3(*bd[1])
     glow = GGL[gi]; hot = np.minimum(255, glow + 40 + 90*fl)
     for j in np.nonzero(np.einsum('kj,kj->k', m["sn"], F.C - m["sc"]) > 0)[0]:
@@ -327,7 +332,7 @@ def draw_aqua(frame, F, gi, lit, fl):
     halo = np.zeros(roi.shape[:2], np.uint8); cv2.fillConvexPoly(halo, fx(hull - o), 255, AA, SHIFT)
     halo = cv2.GaussianBlur(halo, (0, 0), max(1.0, 11.0*S)).astype(np.float32)/255.0
     roi[:] = np.clip(roi + halo[..., None]*f3(20, 150, 170)*(0.34 + 0.55*hot), 0, 255).astype(np.uint8)
-    b1, b2 = f3(*m["st"]["body"][0]), f3(*m["st"]["body"][1])
+    bd = body_of(gi, m["st"]); b1, b2 = f3(*bd[0]), f3(*bd[1])
     def glass(poly_q, col, alpha):
         lay = roi.copy(); cv2.fillConvexPoly(lay, fx(poly_q - o), tup(np.clip(col, 0, 255)), AA, SHIFT)
         cv2.addWeighted(lay, alpha, roi, 1.0 - alpha, 0, dst=roi)
@@ -336,7 +341,7 @@ def draw_aqua(frame, F, gi, lit, fl):
         j2 = (j + 1) % K; sh = 0.70 + 0.55*max(0.0, float(m["sn"][j] @ KEY))
         glass(np.array([qt[j], qt[j2], qb[j2], qb[j]]), b1*sh*(0.8 + 0.4*hot) + 90*hot, 0.60)
     edge = tup(np.minimum(255, f3(168, 250, 255) + 60*hot))
-    th = max(1, int(round(1.8*S)))
+    th = max(1, int(round(0.9*S)))
     if top_visible(F, gi):
         glass(qt, b1 + 110*hot, 0.46 + 0.30*hot)
         inner = F.PJ(top_pts(gi, m["uv"]*0.80))[0]
@@ -363,7 +368,7 @@ def draw_block(frame, F, gi, lit, fl):
     if st["lit"] == "pastel": return draw_pastel_bar(frame, F, gi, lit, fl)
     if st["lit"] == "metalplate": return draw_metal_plate(frame, F, gi, lit, fl)
     q, _ = F.PJ(np.vstack([m["top"], m["bot"]])); qt, qb = q[:K], q[K:]
-    bd = st["bodies"][SRC[gi] % len(st["bodies"])] if "bodies" in st else st["body"]
+    bd = body_of(gi, st)
     b1, b2 = f3(*bd[0]), f3(*bd[1])
     glow = GGL[gi]; hot = np.minimum(255, glow + 40 + 110*fl)
     mode = st["lit"] if lit else ""

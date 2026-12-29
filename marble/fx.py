@@ -57,33 +57,6 @@ def layer_impact_rings(F, frame):
         col = np.minimum(255.0, GGL[gi]*0.70 + 85.0)*life**1.35
         cv2.polylines(frame, [fx(ring2)], True, tup(col), max(1, int(round(2.5*S*life))), AA, SHIFT)
 
-ARCS = []                                               # aqua: curved triple-tube rails beside the path (scenery the ball never touches)
-if AQUA:
-    _path = np.vstack([b for b, _, _ in BALLS])[::2]
-    for _i in range(2, NP_, 4):
-        for _sd in ((1.0, -1.0) if hit_pos[_i, 0] >= np.median(hit_pos[:, 0]) else (-1.0, 1.0)):
-            _c = hit_pos[_i] + np.array([_sd*0.55, 0.02, 0.10])
-            _th = np.linspace(-0.62*np.pi, 0.62*np.pi, 28)
-            _arc = lambda r, dy: np.stack([_c[0] + _sd*r*0.8*np.cos(_th), np.full(28, _c[1] + dy), _c[2] + r*np.sin(_th)], 1)
-            _pts = np.vstack([_arc(0.40, 0.0), _arc(0.34, 0.10)])
-            if (np.linalg.norm(_pts[::2, None, [0, 2]] - _path[None, :, [0, 2]], axis=2).min() > BALL_R + 0.07
-                    and np.linalg.norm(_pts[::2, None, [0, 2]] - pc[None, :, [0, 2]], axis=2).min() > 0.30
-                    and all(abs(_c[2] - a["c"][2]) > 0.9 for a in ARCS)):
-                ARCS.append(dict(c=_c, t=[_arc(0.40, 0.0), _arc(0.34, 0.10)])); break
-
-def layer_arcs(F, frame):
-    for a in ARCS:
-        if abs(a["c"][2] - F.B[2]) > 6: continue
-        for p3 in a["t"]:
-            q, z = F.PJ(p3)
-            if z.min() <= 0.3: continue
-            th = max(2, int(round(FOCAL*0.030/float(z.mean()))))
-            for end in (2, -3):                         # short standoffs to the wall
-                w3 = p3[end].copy(); w3[1] = WALL_Y
-                cv2.line(frame, *[tuple(map(int, v)) for v in fx(F.PJ(np.array([p3[end], w3]))[0])], (40, 84, 98), th, AA, SHIFT)
-            for col, k, lift in (((10, 44, 56), 1.35, 0.0), ((62, 158, 174), 1.0, 0.0), ((200, 252, 255), 0.34, 0.28)):
-                cv2.polylines(frame, [fx(q - [0.0, th*lift])], False, col, max(1, int(th*k)), AA, SHIFT)
-
 def layer_splash(F, frame):
     """Aqua hits: ripples spreading over the block and a ring of flying droplets, added as light."""
     for k in F.order:

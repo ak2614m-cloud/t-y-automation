@@ -11,6 +11,8 @@ on:
       width: { description: "video width: 1080 (default, fastest) | 1440 | 2160 = 4K (about 4x slower, needs lots of RAM)", default: "1080" }
       two_balls: { description: "true = allow a second ball for two-handed music", default: "false" }
       props: { description: "true = speaker boxes on shelves beside the path (any theme)", default: "false" }
+      pitch_layout: { description: "true = the ball follows the melody: right when the tune rises, left when it falls (any theme)", default: "false" }
+      punchline: { description: "caption fixed near the top of the screen; | starts a new line; emoji allowed (empty = none)", default: "" }
       watermark: { description: "text watermark (empty = default @gravitykeys)", default: "" }
       decor: { description: "wall decoration: (empty = neon sign, emblem, equaliser) | none | folder of your own images in the repo", default: "" }
 jobs:
@@ -25,7 +27,7 @@ jobs:
         with: { python-version: "3.11" }
       - name: Install (CPU-only torch keeps it small)
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-color-emoji
           pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt
       - name: Fetch Drive file
@@ -54,6 +56,8 @@ jobs:
           WIDTH: ${{ inputs.width }}
           TWO_BALLS: ${{ inputs.two_balls }}
           PROPS: ${{ inputs.props }}
+          PITCH_LAYOUT: ${{ inputs.pitch_layout }}
+          PUNCHLINE: ${{ inputs.punchline }}
           WATERMARK: ${{ inputs.watermark }}
           DECOR: ${{ inputs.decor }}
         run: |
@@ -62,7 +66,9 @@ jobs:
           [ -n "$BALL" ] && ARGS+=(--ball "$BALL")
           [ "$TWO_BALLS" = "true" ] && ARGS+=(--two-balls)
           [ "$PROPS" = "true" ] && ARGS+=(--props)
+          [ "$PITCH_LAYOUT" = "true" ] && ARGS+=(--pitch-layout)
           [ -n "$WATERMARK" ] && ARGS+=(--watermark "$WATERMARK")
+          [ -n "$PUNCHLINE" ] && ARGS+=(--punchline "$PUNCHLINE")
           [ -n "$DECOR" ] && ARGS+=(--decor "$DECOR")
           [ -f logo.png ] && ARGS+=(--logo logo.png)
           echo "cores: $(nproc), RAM: $(free -m | awk 'NR==2{print $2}') MB, args: ${ARGS[*]}"

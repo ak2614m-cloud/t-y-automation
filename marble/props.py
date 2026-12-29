@@ -26,127 +26,167 @@ def _find_custom_png(kind):
             if os.path.isfile(p): return p
     return None
 
+def _shade(im, K, draw, top, bot, y0, y1):
+    """Fill whatever `draw` paints with a vertical gradient from colour `top` (at y0) to `bot` (at y1); y in sprite units, K = oversize factor."""
+    mask = Image.new("L", im.size, 0); draw(ImageDraw.Draw(mask))
+    t = np.clip((np.arange(im.size[1], dtype=np.float32) - y0*K)/max(1.0, (y1 - y0)*K), 0, 1)[:, None, None]
+    g = (np.float32(top)*(1 - t) + np.float32(bot)*t).astype(np.uint8)
+    im.paste(Image.fromarray(np.broadcast_to(g, (im.size[1], im.size[0], 3)).copy()), (0, 0), mask)
+
 def _make_robot_sprite(yaw_deg):
-    """Stylized matte-white & pastel-teal mini musical robot mascot with coral-orange headphones (uint8 RGBA)."""
-    W0, H0 = 320, 380
-    im = Image.new("RGBA", (W0, H0), (0, 0, 0, 0))
+    """Mini musical robot mascot: matte white body, teal chest plate, coral headphones, dark visor with glowing eyes (uint8 RGBA).
+    Drawn 3x too large and scaled down, so every edge is smooth; parts are shaded top to bottom instead of flat."""
+    K, W0, H0 = 3, 320, 380
+    im = Image.new("RGBA", (W0*K, H0*K), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    px = float(np.sin(np.radians(yaw_deg)))               # parallax offset as turntable rotates left-center-right
+    B = lambda *v: tuple(int(round(x*K)) for x in v)
+    shade = lambda draw, top, bot, y0, y1: _shade(im, K, draw, top, bot, y0, y1)
+    rr = lambda box, r: (lambda m: m.rounded_rectangle(B(*box), r*K, fill=255))
+    el = lambda box: (lambda m: m.ellipse(B(*box), fill=255))
+    def soft(draw, blur):                                # a blurred translucent layer (shadow, sheen, glow)
+        lay = Image.new("RGBA", im.size, (0, 0, 0, 0)); draw(ImageDraw.Draw(lay)); im.alpha_composite(lay.filter(ImageFilter.GaussianBlur(blur*K)))
+    WH_HI, WH_LO = (250, 251, 253), (196, 205, 216)
+    TEAL_HI, TEAL_LO = (146, 214, 208), (84, 152, 150)
+    CORAL_HI, CORAL_LO = (250, 142, 116), (204, 88, 70)
+    px = float(np.sin(np.radians(yaw_deg)))               # parallax offset as the turntable sways left-centre-right
     cx = 160.0
-    # Soft contact shadow on turntable deck
-    d.ellipse((98, 336, 222, 366), fill=(18, 22, 28, 115))
-    # Legs & stubby rounded feet
+    soft(lambda l: l.ellipse(B(94, 336, 226, 368), fill=(14, 18, 24, 130)), 5)       # contact shadow
+    # legs and rounded feet with teal soles
     for side in (-1, 1):
         lx = cx + side*28 + px*4
-        d.rounded_rectangle((lx - 17, 294, lx + 17, 344), 12, fill=(214, 220, 226, 255))
-        d.rounded_rectangle((lx - 20, 326, lx + 20, 352), 13, fill=(234, 238, 242, 255))
-        d.rounded_rectangle((lx - 18, 338, lx + 18, 352), 9, fill=(116, 184, 180, 255))
-    # Torso (matte white + pastel teal chest plate + subtle upper-left highlight)
+        shade(rr((lx - 17, 292, lx + 17, 344), 12), (228, 233, 239), (176, 186, 198), 292, 344)
+        shade(rr((lx - 21, 324, lx + 21, 353), 13), WH_HI, WH_LO, 324, 353)
+        shade(rr((lx - 19, 340, lx + 19, 353), 8), TEAL_HI, TEAL_LO, 340, 353)
+    # arms behind the torso edge: shoulder joint, forearm, coral hand
     tx = cx + px*5
-    d.rounded_rectangle((tx - 54, 206, tx + 54, 304), 30, fill=(236, 240, 244, 255))
-    d.rounded_rectangle((tx - 46, 212, tx + 18, 296), 24, fill=(246, 248, 250, 120))
-    d.rounded_rectangle((tx - 42 + px*5, 224, tx + 42 + px*5, 284), 18, fill=(118, 188, 184, 255))
-    # Tiny gold chest accent dial & buttons
-    dx = tx + px*8
-    d.ellipse((dx - 11, 244, dx + 11, 266), fill=(218, 178, 86, 255))
-    d.ellipse((dx - 6, 249, dx + 6, 261), fill=(248, 232, 180, 255))
-    d.ellipse((dx - 26, 250, dx - 18, 258), fill=(238, 122, 98, 255))
-    d.ellipse((dx + 18, 250, dx + 26, 258), fill=(238, 122, 98, 255))
-    # Arms
     for side in (-1, 1):
-        ax = tx + side*62 - side*(px*side*6)
-        d.rounded_rectangle((ax - 15, 214, ax + 15, 276), 14, fill=(228, 234, 238, 255))
-        d.ellipse((ax - 14, 260, ax + 14, 286), fill=(238, 118, 96, 255))
-    # Neck ring
-    d.rounded_rectangle((cx - 24 + px*4, 192, cx + 24 + px*4, 212), 8, fill=(112, 178, 176, 255))
-    # Headphone earcups (draw far cup behind head, near cup in front)
+        ax = tx + side*62 - px*6
+        shade(rr((ax - 15, 212, ax + 15, 276), 14), (238, 242, 246), (184, 193, 205), 212, 276)
+        shade(el((ax - 12, 208, ax + 12, 232)), TEAL_HI, TEAL_LO, 208, 232)
+        shade(el((ax - 15, 258, ax + 15, 288)), CORAL_HI, CORAL_LO, 258, 288)
+        d.ellipse(B(ax - 8, 262, ax - 1, 269), fill=(255, 214, 200, 230))
+    # torso with a teal chest plate, brass dial and two coral buttons
+    shade(rr((tx - 54, 204, tx + 54, 304), 30), WH_HI, WH_LO, 204, 304)
+    soft(lambda l: l.rounded_rectangle(B(tx - 46, 210, tx + 6, 262), 22*K, fill=(255, 255, 255, 120)), 6)
+    cpx = tx + px*5
+    shade(rr((cpx - 43, 223, cpx + 43, 285), 18), (70, 132, 132), (60, 116, 118), 223, 285)             # darker rim of the plate
+    shade(rr((cpx - 40, 226, cpx + 40, 282), 15), TEAL_HI, TEAL_LO, 226, 282)
+    dx = tx + px*8
+    shade(el((dx - 12, 243, dx + 12, 267)), (246, 214, 132), (166, 126, 52), 243, 267)
+    shade(el((dx - 7, 248, dx + 7, 262)), (255, 244, 204), (232, 204, 136), 248, 262)
+    d.line([B(dx, 255)[:2], B(dx + 4, 250)[:2]], fill=(140, 100, 40, 255), width=2*K)                  # dial pointer
+    for bxx in (dx - 22, dx + 22):
+        shade(el((bxx - 5, 250, bxx + 5, 260)), CORAL_HI, CORAL_LO, 250, 260); d.ellipse(B(bxx - 3, 251, bxx, 254), fill=(255, 226, 214, 255))
+    for k, hgt in enumerate((5, 9, 6, 11, 7)):            # tiny level meter under the dial
+        d.rounded_rectangle(B(dx - 14 + k*6, 278 - hgt, dx - 10 + k*6, 278), K, fill=(236, 252, 250, 235))
+    shade(rr((cx - 25 + px*4, 191, cx + 25 + px*4, 213), 8), TEAL_HI, TEAL_LO, 191, 213)                # neck ring
+    # headphones: far cup behind the head, band over the top, near cup drawn last
     hx = cx + px*8
     far_side = -1 if px >= 0 else 1
     def _earcup(side, behind):
         ex = hx + side*78 - (px*10 if behind else -px*4)
-        col_c = (206, 92, 74, 255) if behind else (240, 118, 94, 255)
-        col_pad = (58, 64, 72, 255)
-        d.rounded_rectangle((ex - 18, 102, ex + 18, 166), 16, fill=col_pad)
-        d.rounded_rectangle((ex - 16 + side*5, 108, ex + 16 + side*5, 160), 14, fill=col_c)
+        shade(rr((ex - 19, 100, ex + 19, 168), 17), (74, 80, 90), (40, 44, 52), 100, 168)
+        hi, lo = ((214, 100, 82), (168, 68, 56)) if behind else (CORAL_HI, CORAL_LO)
+        shade(rr((ex - 16 + side*5, 107, ex + 16 + side*5, 161), 14), hi, lo, 107, 161)
         if not behind:
-            d.ellipse((ex - 6 + side*8, 124, ex + 8 + side*8, 144), fill=(246, 224, 190, 255))
-            d.line([(ex - 4 + side*6, 113), (ex - 4 + side*6, 128)], fill=(255, 210, 196, 220), width=4)
+            shade(el((ex - 8 + side*7, 122, ex + 8 + side*7, 146)), (255, 238, 208), (226, 196, 150), 122, 146)
+            d.line([B(ex - 6 + side*6, 113)[:2], B(ex - 6 + side*6, 127)[:2]], fill=(255, 216, 202, 230), width=3*K)
     _earcup(far_side, True)
-    # Headphone headband arch
-    d.arc((hx - 82, 34, hx + 82, 200), 192, 348, fill=(238, 116, 94, 255), width=16)
-    d.arc((hx - 82, 34, hx + 82, 200), 205, 315, fill=(252, 176, 156, 180), width=5)
-    # Rounded matte-white helmet head
-    d.rounded_rectangle((hx - 74, 62, hx + 74, 196), 58, fill=(238, 240, 244, 255))
-    d.ellipse((hx - 58, 72, hx + 22, 130), fill=(252, 253, 255, 150))   # soft upper-left studio sheen
-    # Subtle side shadow crescent
-    d.arc((hx - 72, 64, hx + 72, 194), 310, 95, fill=(184, 194, 206, 130), width=10)
-    # Curved dark glass visor + cyan eyes & smile (shifted with yaw parallax)
+    d.arc(B(hx - 83, 32, hx + 83, 202), 192, 348, fill=CORAL_LO + (255,), width=18*K)
+    d.arc(B(hx - 81, 34, hx + 81, 200), 192, 348, fill=CORAL_HI + (255,), width=13*K)
+    d.arc(B(hx - 79, 37, hx + 79, 197), 205, 300, fill=(255, 198, 180, 210), width=4*K)
+    # helmet head: shaded white, soft sheen upper left, shadow crescent on the right
+    shade(rr((hx - 74, 62, hx + 74, 196), 58), WH_HI, WH_LO, 62, 196)
+    soft(lambda l: l.ellipse(B(hx - 58, 70, hx + 16, 122), fill=(255, 255, 255, 190)), 7)
+    soft(lambda l: l.arc(B(hx - 70, 66, hx + 70, 192), 310, 95, fill=(150, 162, 178, 80), width=8*K), 4)
+    # visor: dark glass with a teal rim, glowing cyan eyes and smile, a diagonal reflection
     vx = hx + px*20
-    d.rounded_rectangle((vx - 50, 96, vx + 50, 166), 28, fill=(32, 42, 50, 255))
-    # Eyes + smile
-    for side in (-1, 1):
-        ex = vx + side*20 + px*3
-        d.ellipse((ex - 7, 119, ex + 7, 135), fill=(116, 240, 252, 255))
-        d.ellipse((ex - 3, 121, ex + 2, 126), fill=(235, 255, 255, 255))
-    d.arc((vx - 14 + px*3, 128, vx + 14 + px*3, 150), 15, 165, fill=(116, 240, 252, 255), width=4)
-    # Glossy diagonal reflection across visor
-    d.polygon([(vx - 36, 102), (vx - 16, 102), (vx - 40, 148), (vx - 48, 140)], fill=(255, 255, 255, 62))
-    # Near headphone earcup on top
+    shade(rr((vx - 52, 94, vx + 52, 168), 30), TEAL_LO, (60, 116, 118), 94, 168)
+    shade(rr((vx - 49, 97, vx + 49, 165), 27), (48, 62, 74), (18, 24, 30), 97, 165)
+    eyes = [vx + side*20 + px*3 for side in (-1, 1)]
+    soft(lambda l: [l.ellipse(B(ex - 13, 113, ex + 13, 141), fill=(80, 230, 250, 150)) for ex in eyes], 5)     # eye glow
+    d = ImageDraw.Draw(im)
+    for ex in eyes:
+        d.ellipse(B(ex - 7, 118, ex + 7, 136), fill=(124, 244, 255, 255)); d.ellipse(B(ex - 4, 120, ex + 1, 126), fill=(240, 255, 255, 255))
+    d.arc(B(vx - 14 + px*3, 130, vx + 14 + px*3, 152), 20, 160, fill=(124, 244, 255, 255), width=4*K)
+    d.polygon([B(vx - 38, 101)[:2], B(vx - 18, 101)[:2], B(vx - 42, 150)[:2], B(vx - 48, 140)[:2]], fill=(255, 255, 255, 58))
+    d.polygon([B(vx - 10, 101)[:2], B(vx - 4, 101)[:2], B(vx - 30, 156)[:2], B(vx - 35, 153)[:2]], fill=(255, 255, 255, 40))
     _earcup(-far_side, False)
-    return np.asarray(im, dtype=np.uint8)
+    return np.asarray(im.resize((W0, H0), Image.LANCZOS), dtype=np.uint8)
 
 def _make_gramophone_sprite(yaw_deg):
-    """Stylized miniature brass gramophone with cream-gold plinth, dark vinyl record, and coral-cream flared horn (uint8 RGBA)."""
-    W0, H0 = 320, 380
-    im = Image.new("RGBA", (W0, H0), (0, 0, 0, 0))
+    """Miniature gramophone: cream cabinet with brass trim, vinyl on a brass platter, curved brass neck, fluted coral-and-cream horn (uint8 RGBA).
+    Drawn 3x too large and scaled down, so every edge is smooth; shapes are shaded top to bottom instead of flat."""
+    K, W0, H0 = 3, 320, 380
+    im = Image.new("RGBA", (W0*K, H0*K), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
+    B = lambda *v: tuple(int(round(x*K)) for x in v)                     # box / point in sprite units -> canvas pixels
+    PT = lambda pts: [(x*K, y*K) for x, y in pts]
+    shade = lambda draw, top, bot, y0, y1: _shade(im, K, draw, top, bot, y0, y1)
     px = float(np.sin(np.radians(yaw_deg)))
-    cx = 160.0
-    # Contact shadow on turntable
-    d.ellipse((86, 336, 234, 366), fill=(18, 22, 28, 120))
-    # Brass corner feet
+    cx = 160.0; bx = cx + px*4
+    BR_HI, BR_MID, BR_LO, BR_DK = (244, 214, 136), (214, 174, 92), (164, 124, 52), (104, 76, 30)
+    # soft contact shadow on the turntable
+    sh = Image.new("RGBA", im.size, (0, 0, 0, 0)); ImageDraw.Draw(sh).ellipse(B(82, 336, 238, 368), fill=(14, 18, 24, 130))
+    im.alpha_composite(sh.filter(ImageFilter.GaussianBlur(5*K)))
+    # brass feet
     for side in (-1, 1):
-        d.ellipse((cx + side*62 - 11 + px*4, 334, cx + side*62 + 11 + px*4, 352), fill=(186, 146, 66, 255))
-    # Stepped cream-and-gold cabinet plinth
-    bx = cx + px*4
-    d.rounded_rectangle((bx - 76, 266, bx + 76, 342), 12, fill=(224, 212, 188, 255))
-    d.rounded_rectangle((bx - 76, 266, bx + 76, 284), 8, fill=(208, 168, 86, 255))
-    d.rounded_rectangle((bx - 76, 326, bx + 76, 342), 6, fill=(192, 152, 72, 255))
-    d.rounded_rectangle((bx - 64, 290, bx + 18, 320), 6, fill=(242, 234, 216, 140))
-    # Side crank handle
-    crx = bx + 74
-    d.line([(crx, 304), (crx + 20, 304), (crx + 24, 290)], fill=(196, 156, 74, 255), width=6)
-    d.ellipse((crx + 19, 280, crx + 31, 292), fill=(140, 86, 62, 255))
-    # Mini dark spinning vinyl record + grooves + coral label
-    d.ellipse((bx - 62, 234, bx + 62, 276), fill=(26, 28, 34, 255), outline=(66, 68, 76, 255), width=2)
-    for r in (48, 38, 28):
-        d.ellipse((bx - r, 255 - int(r*0.33), bx + r, 255 + int(r*0.33)), outline=(52, 54, 62, 255), width=1)
-    d.ellipse((bx - 16, 248, bx + 16, 262), fill=(232, 130, 108, 255))
-    d.ellipse((bx - 3, 252, bx + 3, 258), fill=(224, 194, 118, 255))
-    # Tonearm
-    d.line([(bx - 42 + px*5, 252), (bx - 22, 258), (bx - 8, 253)], fill=(214, 178, 96, 255), width=4)
-    # Thick dark-outlined curved brass gooseneck anchored from plinth into horn bell
-    tx = cx - 32 + px*12
-    hx = cx + 28 + px*20; hy = 114
-    neck = [(tx, 266), (tx - 14, 232), (tx - 22, 192), (tx - 10, 154), (tx + 18, 134), (hx - 6, hy + 8)]
-    d.line(neck, fill=(92, 66, 28, 255), width=30, joint="curve")
-    d.line(neck, fill=(168, 128, 52, 255), width=22, joint="curve")
-    d.line(neck, fill=(224, 188, 98, 255), width=9, joint="curve")
-    d.rounded_rectangle((tx - 16, 252, tx + 16, 270), 6, fill=(148, 110, 42, 255))
-    # Flared coral-and-cream bell horn sweeping right-upward
-    outer = [(tx + 2, 138), (hx - 54, hy - 44), (hx + 22, hy - 68), (hx + 66, hy - 14),
-             (hx + 46, hy + 48), (hx - 14, hy + 62), (tx + 14, 142)]
-    d.polygon(outer, fill=(232, 138, 118, 255))
-    # Horn mouth ellipse (alternating coral & cream petals)
-    mx, my, rx, ry = hx + 22, hy - 2, 52, 62
-    for k, col in enumerate(((244, 226, 198, 255), (232, 138, 118, 255))*4):
-        d.pieslice((mx - rx, my - ry, mx + rx, my + ry), k*45 - 20, k*45 + 25, fill=col)
-    # Darker inner horn throat depth + glossy highlight
-    d.ellipse((mx - rx + 14, my - ry + 18, mx + rx - 14, my + ry - 18), fill=(156, 78, 66, 255))
-    d.ellipse((mx - rx + 26, my - ry + 32, mx + rx - 22, my + ry - 26), fill=(86, 42, 36, 255))
-    d.ellipse((mx - rx, my - ry, mx + rx, my + ry), outline=(218, 178, 96, 255), width=5)
-    d.arc((mx - rx + 6, my - ry + 6, mx + rx - 6, my + ry - 6), 190, 295, fill=(255, 246, 228, 180), width=6)
-    return np.asarray(im, dtype=np.uint8)
+        fxc = bx + side*62
+        shade(lambda m: m.ellipse(B(fxc - 12, 332, fxc + 12, 354), fill=255), BR_MID, BR_DK, 332, 354)
+    # cabinet: cream body, brass bands top and bottom, inset front panel with sound slots, a small knob
+    shade(lambda m: m.rounded_rectangle(B(bx - 76, 270, bx + 76, 342), 10*K, fill=255), (240, 231, 210), (198, 184, 156), 270, 342)
+    shade(lambda m: m.rounded_rectangle(B(bx - 80, 262, bx + 80, 284), 8*K, fill=255), BR_HI, BR_LO, 262, 284)
+    shade(lambda m: m.rounded_rectangle(B(bx - 80, 328, bx + 80, 346), 7*K, fill=255), BR_MID, BR_DK, 328, 346)
+    d.line(PT([(bx - 72, 266), (bx + 72, 266)]), fill=(255, 240, 190, 210), width=2*K)                 # light catching the top band
+    d.rounded_rectangle(B(bx - 62, 291, bx + 22, 321), 6*K, fill=(226, 214, 190, 255), outline=BR_LO + (255,), width=2*K)
+    for k in range(6):
+        d.rounded_rectangle(B(bx - 54 + k*12, 297, bx - 49 + k*12, 315), 2*K, fill=(120, 104, 80, 255))
+    d.ellipse(B(bx + 36, 296, bx + 56, 316), fill=BR_LO + (255,)); d.ellipse(B(bx + 38, 297, bx + 53, 312), fill=BR_MID + (255,))
+    d.ellipse(B(bx + 41, 299, bx + 47, 305), fill=(255, 244, 204, 255))
+    # crank with a wooden grip
+    crx = bx + 78
+    d.line(PT([(crx, 306), (crx + 18, 306), (crx + 23, 290)]), fill=BR_DK + (255,), width=8*K, joint="curve")
+    d.line(PT([(crx, 306), (crx + 18, 306), (crx + 23, 290)]), fill=BR_MID + (255,), width=5*K, joint="curve")
+    d.ellipse(B(crx + 16, 277, crx + 32, 293), fill=(122, 70, 48, 255)); d.ellipse(B(crx + 19, 279, crx + 25, 285), fill=(206, 150, 120, 255))
+    # brass platter, vinyl with grooves, two light sheens, coral label
+    shade(lambda m: m.ellipse(B(bx - 67, 231, bx + 67, 281), fill=255), BR_HI, BR_LO, 231, 281)
+    d.ellipse(B(bx - 61, 234, bx + 61, 276), fill=(22, 24, 30, 255))
+    for r in (54, 47, 40, 33, 26):
+        d.ellipse(B(bx - r, 255 - r*0.34, bx + r, 255 + r*0.34), outline=(56, 58, 68, 255), width=K)
+    for a0 in (196, 16):
+        d.pieslice(B(bx - 61, 234, bx + 61, 276), a0, a0 + 26, fill=(120, 124, 138, 110))
+    d.ellipse(B(bx - 19, 248.5, bx + 19, 261.5), fill=(246, 230, 204, 255)); d.ellipse(B(bx - 15, 250, bx + 15, 260), fill=(232, 130, 108, 255))
+    d.ellipse(B(bx - 3, 253, bx + 3, 257), fill=BR_HI + (255,))
+    # tonearm: pivot at the back right, needle head resting on the record
+    arm = PT([(bx + 50, 240), (bx + 30, 244), (bx + 14, 251)])
+    d.line(arm, fill=BR_DK + (255,), width=6*K, joint="curve"); d.line(arm, fill=BR_HI + (255,), width=3*K, joint="curve")
+    d.ellipse(B(bx + 43, 233, bx + 57, 247), fill=BR_LO + (255,)); d.ellipse(B(bx + 46, 235, bx + 52, 241), fill=(255, 244, 204, 255))
+    d.rounded_rectangle(B(bx + 6, 247, bx + 20, 256), 2*K, fill=(70, 60, 50, 255))
+    # curved brass neck: a smooth curve from the cabinet up into the horn
+    tx = cx - 34 + px*12; hx = cx + 26 + px*20; hy = 112
+    u = np.linspace(0, 1, 40)[:, None]
+    c0, c1, c2, c3 = (np.array(v, float) for v in ((tx, 266), (tx - 40, 206), (tx - 16, 128), (hx - 4, hy + 14)))
+    neck = PT((1 - u)**3*c0 + 3*(1 - u)**2*u*c1 + 3*(1 - u)*u**2*c2 + u**3*c3)
+    d.rounded_rectangle(B(tx - 18, 252, tx + 18, 272), 6*K, fill=BR_DK + (255,))
+    for col, wd, off in ((BR_DK, 26, 0), (BR_LO, 20, 0), (BR_MID, 13, -2), (BR_HI, 5, -5)):
+        d.line([(x + off*K, y + off*K*0.4) for x, y in neck], fill=col + (255,), width=wd*K, joint="curve")
+    d.rounded_rectangle(B(tx - 15, 255, tx + 15, 268), 5*K, fill=BR_MID + (255,))
+    # horn: shaded coral cone, then the open mouth with alternating cream and coral flutes, darkening into the throat
+    mx, my = hx + 24, hy - 2; rx, ry = 48 + 8*px, 64                    # the mouth opens wider as it turns toward the viewer
+    cone = PT([(tx + 0, 140), (mx - rx*0.55, my - ry*0.92), (mx + rx*0.3, my - ry*0.93), (mx + rx*0.3, my + ry*0.92), (mx - rx*0.2, my + ry*0.96), (tx + 18, 150)])
+    shade(lambda m: m.polygon(cone, fill=255), (244, 162, 140), (188, 92, 80), my - ry, my + ry)
+    for k in range(12):
+        d.pieslice(B(mx - rx, my - ry, mx + rx, my + ry), k*30 - 15, k*30 + 15, fill=((247, 232, 208, 255), (236, 146, 124, 255))[k % 2])
+    for f, al in ((0.86, 34), (0.72, 44), (0.58, 58), (0.46, 80)):   # rings of shadow: depth toward the throat
+        ring = Image.new("RGBA", im.size, (0, 0, 0, 0))
+        ImageDraw.Draw(ring).ellipse(B(mx - rx*f - 3, my - ry*f + 2, mx + rx*f - 3, my + ry*f + 2), fill=(96, 40, 34, al))
+        im.alpha_composite(ring)
+    d = ImageDraw.Draw(im)
+    d.ellipse(B(mx - rx*0.30 - 4, my - ry*0.30 + 3, mx + rx*0.30 - 4, my + ry*0.30 + 3), fill=(58, 26, 24, 255))
+    d.ellipse(B(mx - rx, my - ry, mx + rx, my + ry), outline=BR_LO + (255,), width=6*K)
+    d.ellipse(B(mx - rx, my - ry, mx + rx, my + ry), outline=BR_HI + (255,), width=3*K)
+    d.arc(B(mx - rx + 7, my - ry + 7, mx + rx - 7, my + ry - 7), 195, 290, fill=(255, 250, 236, 200), width=4*K)
+    return np.asarray(im.resize((W0, H0), Image.LANCZOS), dtype=np.uint8)
 
 def _init_turntable_sprites():
     for kind in ("robot", "gramophone"):
@@ -336,7 +376,15 @@ def layer_props(F, frame):
             _draw_turntable_prop(frame, F, p); continue
         draw_box(frame, F, p["cs"], SHELF_H, f3(96, 98, 108))
         draw_box(frame, F, p["c"], SPK_H, p["col"])
-        ctr = p["c"] + np.array([0.0, -SPK_H[1] - 0.002, -0.04])
-        for k, col in ((1.0, (30, 30, 36)), (0.80, (84, 86, 96)), (0.55, (40, 40, 48)), (0.24, (96, 98, 108))):
-            ring = ctr + 0.15*k*(np.cos(ang)[:, None]*NRM6[0] + np.sin(ang)[:, None]*NRM6[4])
-            cv2.fillConvexPoly(frame, fx(F.PJ(ring)[0]), col, AA, SHIFT)
+        fc = p["c"] + np.array([0.0, -SPK_H[1] - 0.002, 0.0])                 # centre of the front face
+        X, Z = NRM6[0], NRM6[4]; trim = tup(np.minimum(255, p["col"]*1.35 + 30))
+        baffle = fx(F.PJ(fc + np.array([[-0.172, -0.232], [0.172, -0.232], [0.172, 0.232], [-0.172, 0.232]]) @ np.stack([X, Z]))[0])
+        cv2.fillConvexPoly(frame, baffle, (24, 24, 30), AA, SHIFT)
+        cv2.polylines(frame, [baffle], True, trim, max(1, int(round(1.5*S))), AA, SHIFT)
+        def cone(dz, R, rings, dx=0.0):
+            for k, col in rings:
+                ring = fc + Z*dz + X*dx + R*k*(np.cos(ang)[:, None]*X + np.sin(ang)[:, None]*Z)
+                cv2.fillConvexPoly(frame, fx(F.PJ(ring)[0]), col, AA, SHIFT)
+        cone(-0.078, 0.135, ((1.0, trim), (0.90, (30, 30, 36)), (0.76, (84, 86, 98)), (0.52, (46, 46, 54)), (0.26, (112, 114, 128))))   # woofer
+        cone(-0.078 + 0.022, 0.135, ((0.07, (190, 194, 206)),), -0.022)                                       # glint on the dust cap
+        cone(0.150, 0.058, ((1.0, (70, 72, 82)), (0.80, (28, 28, 34)), (0.42, (128, 130, 144)), (0.14, (214, 218, 230))))   # tweeter

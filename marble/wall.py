@@ -97,6 +97,36 @@ elif A.decor == "" and not NO_DECOR:
               _entry(_glow(wv, c1, 12), wm_width*0.26, 1.0, True, 1), _entry(_glow(n2, c3, 14), small, 1.0, True, 1),
               _entry(_glow(eq, c3, 12), wm_width*0.24, 0.95, True), _entry(poly(40, 150, c3), small, 1.0, True, 1),
               _entry(ky, wm_width*0.20, 1.0, False, 1), _entry(poly(5, 150, c1), small, 1.0, True, 1)]
+    def neon(pts, col, w=16):                           # closed neon outline through any points (420 x 420 canvas)
+        im, d = canvas(420, 420); p = list(pts) + list(pts[:2])
+        d.line(p, fill=col + (255,), width=w, joint="curve"); d.line(p, fill=(255, 255, 255, 235), width=w//3, joint="curve")
+        return _glow(im, col, 14)
+    DK, RIM, GREY = (24, 25, 32, 255), (70, 72, 82, 255), (50, 52, 62, 255)
+    star = neon([(210 + r*np.cos(np.radians(-90 + 36*i)), 210 + r*np.sin(np.radians(-90 + 36*i))) for i, r in enumerate([160, 68]*5)], c3)
+    _t = np.linspace(0, 2*np.pi, 60, endpoint=False)
+    heart = neon(list(zip(210 + 9.5*16*np.sin(_t)**3, 196 - 9.5*(13*np.cos(_t) - 5*np.cos(2*_t) - 2*np.cos(3*_t) - np.cos(4*_t)))), c2)
+    bolt = neon([(250, 40), (130, 232), (212, 232), (170, 380), (300, 180), (216, 180)], c3, 14)
+    pl, d = canvas(420, 420)                            # play button
+    d.ellipse((60, 60, 360, 360), outline=c1 + (255,), width=16); d.ellipse((66, 66, 354, 354), outline=(255, 255, 255, 235), width=5)
+    d.polygon([(170, 140), (290, 210), (170, 280)], fill=WH)
+    hp, d = canvas(480, 460)                            # headphones
+    d.arc((70, 60, 410, 400), 180, 360, fill=WH, width=22)
+    for x in (40, 360): d.rounded_rectangle((x, 220, x + 80, 390), 28, fill=c2 + (255,))
+    cs, d = canvas(640, 420)                            # cassette tape
+    d.rounded_rectangle((20, 30, 620, 390), 26, fill=DK, outline=RIM, width=4); d.rounded_rectangle((60, 66, 580, 270), 14, fill=c2 + (255,))
+    d.rounded_rectangle((150, 118, 490, 232), 44, fill=(14, 14, 18, 255)); d.polygon([(180, 390), (210, 304), (430, 304), (460, 390)], fill=(40, 42, 50, 255))
+    for x in (222, 418): d.ellipse((x - 40, 135, x + 40, 215), fill=(238, 238, 242, 255)); d.ellipse((x - 14, 161, x + 14, 189), fill=(14, 14, 18, 255))
+    sp, d = canvas(400, 560)                            # loudspeaker
+    d.rounded_rectangle((30, 20, 370, 540), 30, fill=DK, outline=RIM, width=4)
+    d.ellipse((150, 56, 250, 156), fill=GREY, outline=c1 + (255,), width=8); d.ellipse((70, 216, 330, 476), fill=GREY, outline=c1 + (255,), width=14)
+    d.ellipse((150, 296, 250, 396), fill=(14, 14, 18, 255))
+    mc, d = canvas(360, 560)                            # microphone on a stand
+    d.rounded_rectangle((120, 30, 240, 290), 60, fill=WH); d.arc((70, 110, 290, 370), 0, 180, fill=WH, width=18)
+    d.rectangle((171, 368, 189, 482), fill=WH); d.rounded_rectangle((100, 480, 260, 506), 12, fill=WH)
+    DECOR += [_entry(star, small, 1.0, True, 1), _entry(_glow(hp, c2, 14), wm_width*0.16, 1.0, True, 1),
+              _entry(cs, wm_width*0.20, 1.0, False, 1), _entry(heart, small, 1.0, True, 1),
+              _entry(_glow(pl, c1, 14), small, 1.0, True, 1), _entry(sp, wm_width*0.12, 1.0, False, 1),
+              _entry(bolt, small, 1.0, True, 1), _entry(_glow(mc, c1, 14), wm_width*0.10, 1.0, True, 1)]
 HAS_WM = bool(DECOR)
 TEX_ON = bool(WALL_GRAIN or WALL_PLASTER)
 if TEX_ON:                                              # world-locked tileable wall texture (panelled metal OR seamless fine-grain plaster)
@@ -256,3 +286,52 @@ def layer_watermark(F, frame, shade=None):
         sf = (shade[y0 + r, x0 + c, None].astype(np.float32)/255.0) if shade is not None and not d["lit"] else 1.0
         roi[r, c] = np.clip(roi[r, c].astype(np.float32)*(1 - a) +
                             wp[r, c, :3]*d["op"]*sf, 0, 255).astype(np.uint8)
+
+# ---------- punchline: a caption fixed on the screen, not on the wall (--punchline "line 1|line 2") ----------
+_EMOJI_FONT = next((p for p in ("C:/Windows/Fonts/seguiemj.ttf", "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf") if os.path.exists(p)), None)
+def _is_emoji(ch): return ord(ch) >= 0x1F000 or 0x2600 <= ord(ch) <= 0x27BF
+def _punch_font(px):
+    for p in ("punchline.ttf", os.path.join(matplotlib.get_data_path(), "fonts/ttf/DejaVuSans-BoldOblique.ttf")):
+        try: return ImageFont.truetype(p, px)
+        except Exception: pass
+    return ImageFont.load_default()
+def _emoji(ch, px):
+    """One colour emoji as an image px high (drawn at 109 px, the only size the Linux emoji font has, then scaled)."""
+    im = Image.new("RGBA", (180, 180), (0, 0, 0, 0))
+    ImageDraw.Draw(im).text((20, 20), ch, font=ImageFont.truetype(_EMOJI_FONT, 109), embedded_color=True)
+    im = im.crop(im.getbbox() or (0, 0, 1, 1))
+    return im.resize((max(1, round(im.width*px/im.height)), px), Image.LANCZOS)
+def _punch_line(text, px):
+    """One caption line: white letters with a black outline, emoji in colour. Returns an RGBA image."""
+    # shortcut: emoji made of several code points (flags, skin tones, joined families) are drawn as their parts; upgrade with a text shaper if those are needed
+    text = "".join(c for c in text if ord(c) not in (0xFE0F, 0x200D) and (_EMOJI_FONT or not _is_emoji(c)))
+    f = _punch_font(px); sw = max(2, round(px*0.09)); parts = []; run = ""
+    for c in text + "\0":                               # split into runs of letters and single emoji
+        if c == "\0" or _is_emoji(c):
+            if run: parts.append(run); run = ""
+            if c != "\0": parts.append(_emoji(c, round(px*1.05)))
+        else: run += c
+    wd = [int(np.ceil(f.getlength(p))) + 2*sw if isinstance(p, str) else p.width + px//8 for p in parts]
+    im = Image.new("RGBA", (max(1, sum(wd)), round(px*1.7)), (0, 0, 0, 0)); d = ImageDraw.Draw(im); x = 0
+    for p, w in zip(parts, wd):
+        if isinstance(p, str): d.text((x + sw, px*1.25), p, font=f, fill=(255, 255, 255, 255), stroke_width=sw, stroke_fill=(0, 0, 0, 255), anchor="ls")
+        else: im.alpha_composite(p, (x + px//16, round(px*1.32) - p.height))
+        x += w
+    return im
+PUNCH = None                                            # (x0, y0, colour already multiplied by alpha, 1 - alpha)
+if A.punchline:
+    _lines = [l.strip() for l in A.punchline.replace("\\n", "|").replace("\n", "|").split("|") if l.strip()]
+    _px = round(0.039*W)
+    _ims = [_punch_line(l, _px) for l in _lines]
+    _fit = min(1.0, 0.92*W/max(i.width for i in _ims))  # a long line shrinks the whole caption to fit the width
+    if _fit < 1.0: _px = int(_px*_fit); _ims = [_punch_line(l, _px) for l in _lines]
+    _step = round(_px*1.55); _cw = max(i.width for i in _ims)
+    _cv = Image.new("RGBA", (_cw, _step*(len(_ims) - 1) + _ims[0].height), (0, 0, 0, 0))
+    for _k, _im in enumerate(_ims): _cv.alpha_composite(_im, ((_cw - _im.width)//2, _k*_step))
+    _c = np.asarray(_cv).astype(np.float32); _al = _c[..., 3:4]/255.0
+    PUNCH = ((W - _cw)//2, round(0.145*H), _c[..., :3]*_al, 1.0 - _al)
+
+def layer_punchline(frame):
+    x0, y0, rgb, keep = PUNCH
+    roi = frame[y0:y0 + rgb.shape[0], x0:x0 + rgb.shape[1]]
+    roi[:] = (roi*keep + rgb).astype(np.uint8)
